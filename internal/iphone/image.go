@@ -82,8 +82,6 @@ func lookupImage(c io.ReadWriter) (bool, error) {
 	return false, nil
 }
 
-// Both USB and Wi-Fi expose the same image services through RSD. systemd
-// reconnects after a successful mount to refresh the advertised ports.
 func (t *tunnel) mountImage(ctx context.Context, ports deviceServices) error {
 	log.Print("Checking for a missing Developer Disk Image.")
 	c, err := t.imageService(ctx, ports.image)
@@ -135,6 +133,7 @@ func (t *tunnel) mountImage(ctx context.Context, ports deviceServices) error {
 			return err
 		}
 	}
+	c.SetDeadline(time.Now().Add(3 * time.Minute))
 	return assets.mountDMG(c, ticket)
 }
 

@@ -7,6 +7,7 @@ require (
 	github.com/google/uuid v1.1.2
 	github.com/grandcat/zeroconf v1.0.0
 	github.com/urfave/cli/v3 v3.15.0
+	golang.org/x/mod v0.35.0
 	golang.org/x/net v0.55.0
 	golang.org/x/term v0.43.0
 	gvisor.dev/gvisor v0.0.0-20240405191320-0878b34101b5
@@ -20,7 +21,6 @@ require (
 	github.com/miekg/dns v1.1.57 // indirect
 	go.mozilla.org/pkcs7 v0.9.0 // indirect
 	golang.org/x/crypto v0.52.0 // indirect
-	golang.org/x/mod v0.35.0 // indirect
 	golang.org/x/sync v0.20.0 // indirect
 	golang.org/x/sys v0.45.0 // indirect
 	golang.org/x/text v0.37.0 // indirect

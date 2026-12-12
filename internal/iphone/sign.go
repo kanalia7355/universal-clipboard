@@ -135,7 +135,7 @@ func signingClient() *http.Client {
 		pool = x509.NewCertPool()
 	}
 	pool.AppendCertsFromPEM(appleRoot)
-	return &http.Client{Timeout: time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Timeout: time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{RootCAs: pool}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func signImage(ctx context.Context, params dict) ([]byte, error) {

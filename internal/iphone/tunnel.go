@@ -175,7 +175,10 @@ func servicePorts(reply dict, id string) (deviceServices, error) {
 	port := func(name string) uint16 {
 		svc, _ := services[name].(dict)
 		raw, _ := svc["Port"].(string)
-		n, _ := strconv.ParseUint(raw, 10, 16)
+		n, err := strconv.ParseUint(raw, 10, 16)
+		if err != nil {
+			return 0
+		}
 		return uint16(n)
 	}
 	ports := deviceServices{board: port(boardService), notifications: port(notificationService), image: port("com.apple.mobile.mobile_image_mounter.shim.remote")}

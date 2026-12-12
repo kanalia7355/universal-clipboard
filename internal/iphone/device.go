@@ -45,6 +45,28 @@ func usbPhone(devices []ios.DeviceEntry, id string) (ios.DeviceEntry, error) {
 	return found, nil
 }
 
+// Bound both the dial and the reply, even if usbmuxd stalls.
+func muxRequest[T any](ctx context.Context, request func(*ios.UsbMuxConnection) (T, error)) (T, error) {
+	network, addr, _ := strings.Cut(ios.GetUsbmuxdSocket(), "://")
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var dialer net.Dialer
+	c, err := dialer.DialContext(ctx, network, addr)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	return request(ios.NewUsbMuxConnection(ios.NewDeviceConnectionWithConn(c)))
+}
+
+func usbDevices(ctx context.Context) []ios.DeviceEntry {
+	devices, _ := muxRequest(ctx, (*ios.UsbMuxConnection).ListDevices)
+	return devices.DeviceList
+}
+
 func waitUSB(ctx context.Context, id string) (ios.DeviceEntry, error) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
@@ -54,8 +76,11 @@ func waitUSB(ctx context.Context, id string) (ios.DeviceEntry, error) {
 	animate := term.IsTerminal(int(os.Stderr.Fd())) && os.Getenv("TERM") != "dumb"
 	frames := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 	for waiting := false; ; waiting = true {
-		devices, _ := ios.ListDevices() // Plugging in the first phone can start usbmuxd.
-		d, err := usbPhone(devices.DeviceList, "")
+		devices := usbDevices(ctx) // Plugging in the first phone can start usbmuxd.
+		if ctx.Err() != nil {
+			return ios.DeviceEntry{}, ctx.Err()
+		}
+		d, err := usbPhone(devices, "")
 		if err != nil {
 			return d, err
 		}
@@ -124,7 +149,7 @@ func Pair(ctx context.Context, id string, wifi bool) (string, error) {
 			return "", errors.New("could not open a trusted iPhone session")
 		}
 	}
-	defer phone.Close()
+	defer closePhone(phone)
 	serial := d.Properties.SerialNumber
 	raw, _ := phone.GetValue("ProductType")
 	product, _ := raw.(string)
@@ -155,10 +180,20 @@ func Pair(ctx context.Context, id string, wifi bool) (string, error) {
 	return serial, nil
 }
 
-var ErrDeveloperMode = errors.New("enable Settings > Privacy & Security > Developer Mode on the iPhone, restart, unlock and confirm the prompt")
+var ErrDeveloperMode = errors.New("Developer Mode is off. On the iPhone, go to Settings > Privacy & Security > Developer Mode. Turn it on, restart, unlock and confirm the prompt.")
+
+func closePhone(phone *ios.LockDownConnection) {
+	phone.Conn().SetDeadline(time.Now().Add(2 * time.Second))
+	phone.Close()
+}
 
 func setWifi(phone *ios.LockDownConnection, enabled bool) error {
-	if err := phone.SetValueForDomain("EnableWifiConnections", "com.apple.mobile.wireless_lockdown", enabled); err != nil {
+	conn := phone.Conn()
+	conn.SetDeadline(time.Now().Add(timeout))
+	codec := ios.NewPlistCodecReadWriter(conn, conn)
+	request := dict{"Label": "uclip", "Request": "SetValue", "Key": "EnableWifiConnections", "Domain": "com.apple.mobile.wireless_lockdown", "Value": enabled}
+	var reply dict
+	if codec.Write(request) != nil || codec.Read(&reply) != nil || reply["Request"] != "SetValue" || reply["Error"] != nil {
 		return errors.New("could not change wireless access. Unlock the iPhone and retry")
 	}
 	return nil
@@ -173,15 +208,17 @@ func DisableWifi(ctx context.Context, id string) error {
 	if err != nil {
 		return errors.New("could not open a trusted iPhone session")
 	}
-	defer phone.Close()
+	defer closePhone(phone)
 	return setWifi(phone, false)
 }
 
 // usbmuxd may be stopped when the phone is unplugged. Linux also stores
 // pairing records on disk, including those made by previous UClip releases.
-func pairRecord(id string) (ios.PairRecord, error) {
-	record, err := ios.ReadPairRecord(id)
-	if err == nil {
+func pairRecord(ctx context.Context, id string) (ios.PairRecord, error) {
+	record, err := muxRequest(ctx, func(mux *ios.UsbMuxConnection) (ios.PairRecord, error) {
+		return mux.ReadPair(id)
+	})
+	if err == nil && record.HostID != "" {
 		return record, nil
 	}
 	home, _ := os.UserHomeDir()
@@ -197,7 +234,7 @@ func pairRecord(id string) (ios.PairRecord, error) {
 }
 
 func wireless(ctx context.Context, id string) (net.Conn, error) {
-	record, err := pairRecord(id)
+	record, err := pairRecord(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -216,8 +253,14 @@ func wireless(ctx context.Context, id string) (net.Conn, error) {
 			if ip.IsLinkLocalUnicast() && ip.To4() == nil {
 				continue
 			}
-			conn, err := wirelessProxy(ctx, ip.String(), id, record)
+			attempt, stop := context.WithTimeout(ctx, 2*time.Second)
+			conn, err := wirelessProxy(attempt, ip.String(), id, record)
+			stop()
 			if err == nil {
+				cancel()
+				// The resolver may already be blocked delivering more entries.
+				for range entries {
+				}
 				return conn, nil
 			}
 		}

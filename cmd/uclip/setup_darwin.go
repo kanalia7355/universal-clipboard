@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/urfave/cli/v3"
+	"howett.net/plist"
 )
 
 const agentLabel = "dev.narasaka.uclip"
@@ -97,4 +98,33 @@ func runSetup(_ context.Context, c *cli.Command) error {
 	}
 	setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
 	return nil
+}
+
+func restartUpgradedServices(bin string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(agentPath(home))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var agent struct{ ProgramArguments []string }
+	if _, err := plist.Unmarshal(data, &agent); err != nil {
+		return err
+	}
+	if len(agent.ProgramArguments) == 0 || !usesExecutable(agent.ProgramArguments[0], bin) {
+		return nil
+	}
+	agents, err := exec.Command("launchctl", "list").Output()
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(string(agents)), agentLabel) {
+		return nil
+	}
+	return runCommand("launchctl", "kickstart", "-k", fmt.Sprintf("gui/%d/%s", os.Getuid(), agentLabel))
 }

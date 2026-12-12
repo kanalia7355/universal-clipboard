@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"testing/iotest"
@@ -159,5 +160,97 @@ func TestWirelessHeartbeat(t *testing.T) {
 		if err := codec.Read(&reply); err != nil || reply["Command"] != "Polo" {
 			t.Fatalf("heartbeat %v, %v", reply, err)
 		}
+	}
+}
+
+func TestCancelStalledUSB(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mux")
+	t.Setenv("USBMUXD_SOCKET_ADDRESS", path)
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := waitUSB(ctx, ""); done <- err }()
+	listener.(*net.UnixListener).SetDeadline(time.Now().Add(2 * time.Second))
+	c, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waitUSB blocked on usbmuxd")
+	}
+}
+
+func TestWifiRequiresAcknowledgment(t *testing.T) {
+	for _, reply := range []dict{{}, {"Request": "GetValue"}, {"Request": "SetValue", "Error": "Rejected"}} {
+		host, peer := net.Pipe()
+		host.SetDeadline(time.Now().Add(time.Second))
+		go func() {
+			defer peer.Close()
+			codec := ios.NewPlistCodecReadWriter(peer, peer)
+			var req dict
+			codec.Read(&req)
+			codec.Write(reply)
+		}()
+		if err := setWifi(ios.NewLockDownConnection(ios.NewDeviceConnectionWithConn(host)), true); err == nil {
+			t.Fatal("accepted", reply)
+		}
+		host.Close()
+	}
+}
+
+func TestServicePortRange(t *testing.T) {
+	services := dict{boardService: dict{"Port": "65536"}, notificationService: dict{"Port": "65535"}}
+	ports, err := servicePorts(dict{"MessageType": "Handshake", "Properties": dict{"UniqueDeviceID": "phone"}, "Services": services}, "phone")
+	if err != nil || ports.board != 0 || ports.notifications != 65535 {
+		t.Fatal(ports, err)
+	}
+}
+
+func TestStalledMuxFallsBackToSavedPair(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "mux")
+	t.Setenv("USBMUXD_SOCKET_ADDRESS", path)
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	dir := filepath.Join(home, ".local/share/pymobiledevice3")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixture.plist"), ios.ToPlistBytes(ios.PairRecord{HostID: "saved"}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	done := make(chan ios.PairRecord, 1)
+	go func() { record, _ := pairRecord(ctx, "fixture"); done <- record }()
+	listener.(*net.UnixListener).SetDeadline(time.Now().Add(time.Second))
+	c, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	select {
+	case record := <-done:
+		if record.HostID != "saved" {
+			t.Fatal("missing fallback record")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ReadPair did not respect context")
 	}
 }

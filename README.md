@@ -53,13 +53,19 @@ Run `uclip stop` to stop background sync, including the Linux iPhone helper. Run
 | Resume iPhone sync | `systemctl --user start uclip-iphone` |
 | Disable only iPhone sync at login and stop it now | `systemctl --user disable --now uclip-iphone` |
 
-To update, rerun `go install` and then `uclip setup --iphone --reuse --wifi`. Omit `--wifi` for USB only. The `--reuse` option keeps the saved pairing and skips phone prompts. When upgrading to v0.3.0, this replaces the old Python service command. UClip no longer needs Python or `uv` and leaves the previous virtual environment untouched. To enable wireless access for the first time, connect the phone by USB and omit `--reuse`.
+To enable wireless access for the first time, connect the phone by USB and run `uclip setup --iphone --wifi`.
 
 Stopping the service leaves the computer trusted. To turn off wireless access on the phone, connect it by USB and run
 
 ```bash
 uclip iphone disable-wifi
 ```
+
+## Upgrade UClip
+
+Starting with v0.3.0, run `uclip upgrade --check` to check for a newer stable release or `uclip upgrade` to install it. UClip uses Go to build and verify the release, then replaces the executable you ran. It restarts active background services set up with that executable and keeps your settings and pairing. Restart any foreground commands yourself.
+
+**Coming from an older version?** Rerun `go install github.com/narasaka/universal-clipboard/cmd/uclip@latest` first. Then run `uclip setup --iphone --reuse --wifi` to switch from the Python helper to the Go bridge without pairing again. Omit `--wifi` for USB only. Desktop-only users can run `uclip setup`. UClip leaves the previous Python environment untouched.
 
 ### Troubleshooting
 

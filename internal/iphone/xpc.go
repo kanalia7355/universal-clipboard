@@ -14,6 +14,7 @@ import (
 type remoteXPC struct {
 	frames           *http2.Framer
 	replyStream      uint32
+	replyEnded       bool
 	nextID           uint64
 	connectionWindow int
 	windows          map[uint32]int
@@ -122,14 +123,22 @@ func (x *remoteXPC) Read(p []byte) (int, error) {
 }
 
 func (x *remoteXPC) readFrame() error {
+	if x.replyEnded {
+		return io.EOF
+	}
 	frame, err := x.frames.ReadFrame()
 	if err != nil {
 		return err
 	}
 	switch f := frame.(type) {
+	case *http2.HeadersFrame:
+		if f.StreamID == x.replyStream && f.StreamEnded() {
+			x.replyEnded = true
+		}
 	case *http2.DataFrame:
 		if f.StreamID == x.replyStream {
 			x.pending.Write(f.Data())
+			x.replyEnded = f.StreamEnded()
 		}
 		if f.Length > 0 {
 			if err := x.frames.WriteWindowUpdate(0, f.Length); err != nil {
@@ -159,7 +168,8 @@ func (x *remoteXPC) readFrame() error {
 			return x.frames.WritePing(true, f.Data)
 		}
 	case *http2.RSTStreamFrame:
-		if _, active := x.windows[f.StreamID]; active {
+		// cryptexd may acknowledge a finished upload with STREAM_CLOSED.
+		if _, active := x.windows[f.StreamID]; active || (f.ErrCode != http2.ErrCodeStreamClosed && f.ErrCode != http2.ErrCodeNo) {
 			return io.ErrUnexpectedEOF
 		}
 	case *http2.GoAwayFrame:

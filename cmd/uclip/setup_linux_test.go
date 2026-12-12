@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func setupHome(t *testing.T) string {
@@ -155,7 +156,54 @@ func TestCopyPreservesFlagLikeText(t *testing.T) {
 	if err := runCLI("copy", "--help", "🍏", "-v"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(filepath.Join(home, "copied")); err != nil || string(got) != "--help 🍏 -v" {
-		t.Fatalf("copy: %q (%v)", got, err)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		got, err := os.ReadFile(filepath.Join(home, "copied"))
+		if err == nil && string(got) == "--help 🍏 -v" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("copy: %q (%v)", got, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestUpgradeRestartsMatchingServices(t *testing.T) {
+	home := setupHome(t)
+	dir := filepath.Join(home, "config", "systemd", "user")
+	for name, cmd := range map[string]string{"uclip": "up", "uclip-iphone": "iphone --wifi", "uclip-relay": "relay"} {
+		bin := "/home/user name/uc%lip"
+		if name == "uclip-relay" {
+			bin = "/other/uclip"
+		}
+		if err := installFile(filepath.Join(dir, name+".service"), []byte("[Service]\nExecStart=:"+unitArg(bin)+" "+cmd+"\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := restartUpgradedServices("/home/user name/uc%lip"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, "calls"))
+	if err != nil || string(got) != filepath.Join(home, "bin", "systemctl")+" --user try-restart uclip.service uclip-iphone.service\n" {
+		t.Fatalf("restarts: %q, %v", got, err)
+	}
+}
+
+func TestUpgradeLeavesOtherPhoneServiceAlone(t *testing.T) {
+	home := setupHome(t)
+	dir := filepath.Join(home, "config", "systemd", "user")
+	for name, cmd := range map[string]string{"uclip": `"/current/uclip" up`, "uclip-iphone": `"/other/uclip" iphone --wifi`} {
+		if err := installFile(filepath.Join(dir, name+".service"), []byte("[Service]\nExecStart=:"+cmd+"\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := restartUpgradedServices("/current/uclip"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, "calls"))
+	want := filepath.Join(home, "bin", "systemctl") + " --user try-restart uclip.service --job-mode=ignore-dependencies\n"
+	if err != nil || string(got) != want {
+		t.Fatalf("unexpected action: %q, %v", got, err)
 	}
 }

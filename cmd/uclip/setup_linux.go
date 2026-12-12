@@ -272,3 +272,35 @@ func runIPhone(ctx context.Context, c *cli.Command) error {
 	}
 	return iphone.Run(ctx, id, c.Bool("wifi"), cfg.Port, cfg.MaxPayloadBytes())
 }
+
+// Keep paused services stopped and leave other installations alone.
+func restartUpgradedServices(bin string) error {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return err
+	}
+	args := []string{"--user", "try-restart"}
+	otherPhone := false
+	for _, unit := range []string{"uclip.service", "uclip-iphone.service", "uclip-relay.service"} {
+		data, err := os.ReadFile(filepath.Join(dir, "systemd", "user", unit))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(data), "\nExecStart=:"+unitArg(bin)+" ") {
+			args = append(args, unit)
+		} else if unit == "uclip-iphone.service" {
+			otherPhone = true
+		}
+	}
+	if len(args) == 2 {
+		return nil
+	}
+	if otherPhone && args[2] == "uclip.service" {
+		// Otherwise PartOf=uclip.service also restarts the unrelated helper.
+		args = append(args, "--job-mode=ignore-dependencies")
+	}
+	return runCommand("systemctl", args...)
+}

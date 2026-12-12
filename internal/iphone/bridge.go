@@ -19,11 +19,25 @@ const changed = "com.apple.pasteboard.notify.changed"
 const origin = "iPhone (CoreDevice)"
 
 func Run(ctx context.Context, id string, wifi bool, port, limit int) error {
+	// A successful mount changes the advertised services. Reopen the
+	// tunnel once, including when running without a service manager.
+	err := runBridge(ctx, id, wifi, port, limit, true)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(3 * time.Second):
+		return runBridge(ctx, id, wifi, port, limit, false)
+	}
+}
+
+func runBridge(ctx context.Context, id string, wifi bool, port, limit int, allowMount bool) error {
 	var proxy net.Conn
 	var device ios.DeviceEntry
 	for waiting := false; ; waiting = true {
-		devices, _ := ios.ListDevices()
-		device, _ = usbPhone(devices.DeviceList, id)
+		device, _ = usbPhone(usbDevices(ctx), id)
 		if device.Properties.SerialNumber != "" {
 			service, err := ios.ConnectToService(device, proxyName)
 			if err != nil {
@@ -61,6 +75,9 @@ func Run(ctx context.Context, id string, wifi bool, port, limit int) error {
 		return errors.New("could not verify services on the paired iPhone")
 	}
 	if ports.board == 0 {
+		if !allowMount {
+			return errors.New("pasteboard service unavailable after mounting the Developer Disk Image")
+		}
 		if ports.image == 0 {
 			return errors.New("iPhone image service unavailable. Check Developer Mode")
 		}
