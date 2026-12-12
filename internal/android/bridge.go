@@ -2,7 +2,6 @@ package android
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -40,14 +39,14 @@ var (
 func Run(ctx context.Context, p Pairing, port, limit int) error {
 	f := finder{pairing: p}
 	const poll = 3 * time.Second
-	var backoff time.Duration
-	var resetAfter time.Time
+	var backoff retryDelay
 	waiting := false
 	for {
 		transport, link, err := f.find(ctx)
-		if transport != "" {
+		if transport != nil {
 			var ready bool
 			ready, err = session(ctx, transport, p.Serial, link, fmt.Sprintf("http://127.0.0.1:%d", port), limit)
+			transport.Close()
 			if ready {
 				// Established sessions reconnect promptly after a disconnect.
 				return err
@@ -57,23 +56,9 @@ func Run(ctx context.Context, p Pairing, port, limit int) error {
 			return ctx.Err()
 		}
 		delay := poll
-		if err != nil || f.restarted {
-			// Keep polling a healthy server every three seconds. Forget
-			// previous failures only after a full minute without another
-			// restart, excluding the time spent waiting to retry.
-			if time.Now().Before(resetAfter) {
-				delay = backoff
-			}
-			if errors.Is(err, errNoClipboardAPI) || errors.Is(err, errAccessDenied) {
-				delay = time.Minute
-			}
-			backoff = min(2*delay, time.Minute)
-			resetAfter = time.Now().Add(delay + time.Minute)
-			if err != nil {
-				log.Printf("android: %v, retrying in %s", err, delay)
-			} else {
-				log.Printf("android: started shared adb server, checking for phone in %s", delay)
-			}
+		if err != nil {
+			delay = backoff.failure(time.Now(), err)
+			log.Printf("android: %v, retrying in %s", err, delay)
 			waiting = false
 		} else if !waiting {
 			log.Print("android: waiting for the paired phone")
@@ -87,103 +72,136 @@ func Run(ctx context.Context, p Pairing, port, limit int) error {
 	}
 }
 
+// A brief recovery must not erase repeated failures. Exclude the retry
+// sleep itself from the minute of healthy polling needed to reset.
+type retryDelay struct {
+	next       time.Duration
+	resetAfter time.Time
+}
+
+func (r *retryDelay) failure(now time.Time, err error) time.Duration {
+	delay := 3 * time.Second
+	if now.Before(r.resetAfter) {
+		delay = r.next
+	}
+	if errors.Is(err, errNoClipboardAPI) || errors.Is(err, errAccessDenied) {
+		delay = time.Minute
+	}
+	r.next = min(2*delay, time.Minute)
+	r.resetAfter = now.Add(delay + time.Minute)
+	return delay
+}
+
 type finder struct {
 	pairing     Pairing
 	lastConnect time.Time
-	restarted   bool
 }
 
 // find returns the adb transport of the paired phone, preferring USB.
-func (f *finder) find(ctx context.Context) (string, string, error) {
-	list, restarted, err := devices(ctx)
-	f.restarted = restarted
+func (f *finder) find(ctx context.Context) (connection, string, error) {
+	list, shared, err := devices(ctx)
 	if err != nil {
-		return "", "", err
+		return nil, "", err
 	}
-	var wifi string
-	offlineSaved := false
-	for _, d := range list {
-		if d.state == "offline" && d.transport == f.pairing.Address {
-			offlineSaved = true
+	var lastErr error
+	// Check USB first, including when another application owns the interface.
+	for _, network := range []bool{false, true} {
+		for _, d := range list {
+			if d.state != "device" || d.network() != network {
+				continue
+			}
+			if d.usb != nil && d.transport != "" && d.transport != f.pairing.Serial && d.transport != f.pairing.USBSerial {
+				continue
+			}
+			c, err := f.match(ctx, d)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if c != nil {
+				if network {
+					return c, "Wi-Fi", nil
+				}
+				return c, "USB", nil
+			}
 		}
-		if d.state != "device" {
-			continue
-		}
-		// A transport can disappear and be reused by a different device.
-		serial, err := shell(ctx, d.transport, "getprop ro.serialno")
-		if err != nil || serial == "" || serial != f.pairing.Serial {
-			continue
-		}
-		if !d.network() {
-			return d.transport, "USB", nil
-		}
-		wifi = d.transport
 	}
-	if wifi != "" {
-		return wifi, "Wi-Fi", nil
-	}
-	// Android 11+ wireless debugging reconnects through adb's mDNS on its own.
-	// For adb tcpip, reconnect to the saved address at most every 15 seconds.
-	if f.pairing.Address != "" && time.Since(f.lastConnect) > 15*time.Second {
+	// Use the same host identity that the user approved during pairing.
+	// Only reconnect the saved address and leave unrelated transports alone.
+	if f.pairing.Address != "" && time.Since(f.lastConnect) >= 15*time.Second {
 		f.lastConnect = time.Now()
-		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		if offlineSaved {
-			_, _ = adb(cctx, "disconnect", f.pairing.Address)
+		if shared != nil {
+			reconnect, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			for _, d := range list {
+				if d.transport == f.pairing.Address && d.state == "offline" {
+					_, _ = shared.query(reconnect, "host:disconnect:"+d.transport)
+				}
+			}
+			if _, err := shared.query(reconnect, "host:connect:"+f.pairing.Address); err == nil {
+				if c, _ := f.match(reconnect, device{transport: f.pairing.Address, shared: shared}); c != nil {
+					return c, "Wi-Fi", nil
+				}
+			}
+			return nil, "", lastErr
 		}
-		_, _ = adb(cctx, "connect", f.pairing.Address)
-		cancel()
+		c, err := f.match(ctx, device{transport: f.pairing.Address})
+		if c != nil {
+			return c, "Wi-Fi", nil
+		}
+		if err != nil && errors.Is(err, errTrust) {
+			lastErr = err
+		}
 	}
-	return "", "", nil
+	return nil, "", lastErr
+}
+
+func (f *finder) match(ctx context.Context, d device) (connection, error) {
+	c, err := d.connect(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := shell(ctx, c, "getprop ro.serialno")
+	if err == nil && serial == f.pairing.Serial {
+		return c, nil
+	}
+	c.Close()
+	return nil, err
 }
 
 // session copies the helper to the phone, runs it as the adb shell user
 // and syncs until either side stops.
-func session(ctx context.Context, transport, serial, link, url string, limit int) (ready bool, err error) {
+func session(ctx context.Context, transport connection, serial, link, url string, limit int) (ready bool, err error) {
 	helperLimit := min(limit, maxTextBytes)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// A network address can change owners after discovery. Check inside
-	// each remote shell before copying or running anything on that device.
+	// Check identity on the actual stream, before writing the helper.
+	// head reads exactly the DEX bytes. The rest of this same duplex stream
+	// carries clipboard frames, with no shell or pipe process on Linux.
 	quoted := "'" + strings.ReplaceAll(serial, "'", "'\\''") + "'"
 	guard := `[ "$(getprop ro.serialno)" = ` + quoted + " ] && "
-
-	// Replace the file by rename: a helper still running from a dropped
-	// connection keeps its old copy mapped and would crash on an overwrite.
-	pushCtx, stopPush := context.WithTimeout(ctx, 15*time.Second)
-	defer stopPush()
-	install := fmt.Sprintf("rm -f %[1]s.tmp && cat > %[1]s.tmp && chmod 444 %[1]s.tmp && mv -f %[1]s.tmp %[1]s", serverPath)
-	push := adbCommand(pushCtx, "-s", transport, "shell", "-T", guard+install)
-	push.Stdin = bytes.NewReader(server)
-	if err := push.Run(); err != nil {
-		return false, fmt.Errorf("copy helper to phone: %w", err)
-	}
 	if xiaomi(ctx, transport) {
 		if mode, _ := shell(ctx, transport, guard+"appops get com.android.shell "+xiaomiClipboardOp); !strings.Contains(mode, "allow") {
-			log.Print("android: this Xiaomi phone hides its copies from adb, so only computer-to-phone sync works. Rerun uclip setup --android to allow it")
+			log.Print("android: this Xiaomi phone hides its copies from adb. Rerun uclip setup --android to allow it")
 		}
 	}
-
-	cmd := adbCommand(ctx, "-s", transport, "shell", "-T",
-		guard+fmt.Sprintf("getprop ro.serialno && CLASSPATH=%s app_process / %s %d", serverPath, serverMain, helperLimit))
-	cmd.WaitDelay = 2 * time.Second
-	stdin, err := cmd.StdinPipe()
+	install := fmt.Sprintf("rm -f %[1]s.tmp && head -c %[2]d > %[1]s.tmp && chmod 444 %[1]s.tmp && mv -f %[1]s.tmp %[1]s", serverPath, len(server))
+	command := guard + "getprop ro.serialno && " + install + fmt.Sprintf(" && CLASSPATH=%s exec app_process / %s %d", serverPath, serverMain, helperLimit)
+	openCtx, stopOpen := context.WithTimeout(ctx, 15*time.Second)
+	stream, err := transport.open(openCtx, "exec:"+command)
+	stopOpen()
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("start phone helper: %w", err)
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return false, err
-	}
-	if err := cmd.Start(); err != nil {
-		return false, err
-	}
-	defer func() { cancel(); _ = cmd.Wait() }()
+	defer stream.Close()
+	stop := context.AfterFunc(ctx, func() { stream.Close() })
+	defer stop()
 
 	lines := make(chan string)
 	go func() {
 		defer close(lines)
-		sc := bufio.NewScanner(stdout)
+		sc := bufio.NewScanner(stream)
 		// Base64 grows text by a third; allow the payload limit plus headroom.
 		sc.Buffer(make([]byte, 64<<10), helperLimit*4/3+1024)
 		for sc.Scan() {
@@ -195,41 +213,41 @@ func session(ctx context.Context, transport, serial, link, url string, limit int
 		}
 	}()
 
-	// Check identity again on the exact adb stream used for clipboard data.
-	// An IP can be reassigned between discovery and launching the helper.
-	if err := awaitHelper(ctx, lines, serial); err != nil {
+	startup := time.AfterFunc(20*time.Second, cancel)
+	defer startup.Stop()
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case id, ok := <-lines:
+		if !ok || id != serial {
+			return false, errors.New("phone identity changed during startup")
+		}
+	}
+	if _, err := stream.Write(server); err != nil {
+		return false, fmt.Errorf("copy helper to phone: %w", err)
+	}
+	if err := awaitHelper(ctx, lines); err != nil {
 		return false, err
 	}
+	startup.Stop()
 	send := func(line string) error {
 		// A stalled adb pipe must not prevent heartbeat checks forever.
 		timer := time.AfterFunc(15*time.Second, cancel)
 		defer timer.Stop()
-		_, err := io.WriteString(stdin, line+"\n")
+		_, err := io.WriteString(stream, line+"\n")
 		return err
 	}
 	return true, syncText(ctx, send, lines, url, limit, link)
 }
 
-func awaitHelper(ctx context.Context, lines <-chan string, serial string) error {
-	startup := time.NewTimer(20 * time.Second)
-	defer startup.Stop()
-	verified := false
+func awaitHelper(ctx context.Context, lines <-chan string) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-startup.C:
-			return errors.New("phone helper did not start")
 		case line, ok := <-lines:
 			if !ok {
 				return errors.New("phone helper exited during startup")
-			}
-			if !verified {
-				if line != serial {
-					return errors.New("phone identity changed during startup")
-				}
-				verified = true
-				continue
 			}
 			// app_process can print diagnostics before it calls main. Never
 			// include raw stdout or clipboard frames in error messages.

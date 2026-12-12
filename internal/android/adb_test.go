@@ -1,12 +1,14 @@
 package android
 
 import (
-	"context"
-	"os"
-	"path/filepath"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -23,244 +25,189 @@ func TestNetworkTransport(t *testing.T) {
 	}
 }
 
-func fakeADB(t *testing.T, body string) {
+// Speak the existing server's smart socket protocol. No adb executable,
+// USB device or developer server is needed to run the tests.
+func fakeServer(t *testing.T, reply func(string, string) string) sharedServer {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "adb")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nset -eu\n"+body), 0755); err != nil {
+	t.Setenv("PATH", "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("INVOCATION_ID", "")
-	t.Setenv("UCLIP_ADB", bin)
+	t.Setenv("ADB_SERVER_SOCKET", "tcp:"+ln.Addr().String())
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			func() {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(5 * time.Second))
+				read := func() string {
+					var size [4]byte
+					if _, err := io.ReadFull(c, size[:]); err != nil {
+						t.Error(err)
+						return ""
+					}
+					n, err := strconv.ParseUint(string(size[:]), 16, 16)
+					if err != nil {
+						t.Error(err)
+						return ""
+					}
+					b := make([]byte, n)
+					if _, err := io.ReadFull(c, b); err != nil {
+						t.Error(err)
+					}
+					return string(b)
+				}
+				cmd := read()
+				if strings.HasPrefix(cmd, "host:transport:") {
+					io.WriteString(c, "OKAY")
+					body := reply(strings.TrimPrefix(cmd, "host:transport:"), read())
+					io.WriteString(c, "OKAY"+body)
+					return
+				}
+				body := reply("", cmd)
+				fmt.Fprintf(c, "OKAY%04x%s", len(body), body)
+			}()
+		}
+	})
+	t.Cleanup(func() { ln.Close(); wg.Wait() })
+	return sharedServer{"tcp", ln.Addr().String()}
 }
 
 func TestFindRechecksReusedAddress(t *testing.T) {
-	fakeADB(t, `
-case "$1" in
-  devices) echo 'List of devices attached'; echo '192.0.2.8:5555 device' ;;
-  -s) echo "$SERIAL" ;;
-  *) exit 1 ;;
-esac
-`)
-	f := finder{pairing: Pairing{Serial: "paired"}}
 	for _, serial := range []string{"other", "paired", "other"} {
-		t.Setenv("SERIAL", serial)
-		transport, _, err := f.find(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if (transport != "") != (serial == "paired") {
-			t.Errorf("serial %s, selected %q", serial, transport)
-		}
+		t.Run(serial, func(t *testing.T) {
+			fakeServer(t, func(id, cmd string) string {
+				if cmd == "host:devices" {
+					return "192.0.2.8:5555\tdevice\n"
+				}
+				return serial + "\nUCLIP_OK"
+			})
+			f := finder{pairing: Pairing{Serial: "paired"}}
+			c, _, err := f.find(t.Context())
+			if err != nil || (c != nil) != (serial == "paired") {
+				t.Fatalf("found %v, error %v", c, err)
+			}
+		})
 	}
 }
 
 func TestPairUSBWithWirelessDebugging(t *testing.T) {
-	fakeADB(t, `
-case "$1" in
-  devices) echo 'List of devices attached'; echo '192.0.2.8:5555 device'; echo 'emulator-5554 device'; echo 'usbphone device'; exit ;;
-esac
-[ "$2" = usbphone ] || exit 1
-case "$4" in
-  'getprop ro.serialno') echo paired ;;
-  'getprop ro.build.version.sdk') echo 36 ;;
-  'ip -f inet addr show wlan0') echo 'inet 192.0.2.4/24' ;;
-  5555) [ "$3" = tcpip ] ;;
-esac
-`)
+	fakeServer(t, func(id, cmd string) string {
+		if cmd == "host:devices" {
+			return "192.0.2.8:5555\tdevice\nemulator-5554\tdevice\nusbphone\tdevice\n"
+		}
+		if id != "usbphone" {
+			t.Errorf("selected %s", id)
+		}
+		if cmd == "tcpip:5555" {
+			return "restarting in TCP mode port: 5555"
+		}
+		prop := strings.TrimSuffix(strings.TrimPrefix(cmd, "exec:"), " && echo UCLIP_OK")
+		return map[string]string{"getprop ro.serialno": "paired", "getprop ro.build.version.sdk": "36", "ip -f inet addr show wlan0": "inet 192.0.2.4/24"}[prop] + "\nUCLIP_OK"
+	})
 	p, err := Pair(t.Context(), true)
-	if err != nil || p.Serial != "paired" || p.Address != "192.0.2.4:5555" {
+	if err != nil || p.Serial != "paired" || p.Address != "192.0.2.4:5555" || p.USBSerial != "usbphone" {
 		t.Fatalf("pair USB: %+v, %v", p, err)
 	}
 }
 
+func TestPairRejectsUnsupportedDevices(t *testing.T) {
+	for list, want := range map[string]string{"one\tdevice\ntwo\tdevice": "only one", "one\tno permissions (missing udev rules)": "udev", "one\tdevice": "Android 10"} {
+		t.Run(want, func(t *testing.T) {
+			fakeServer(t, func(id, cmd string) string {
+				if cmd == "host:devices" {
+					return list
+				}
+				return "28\nUCLIP_OK"
+			})
+			if _, err := Pair(t.Context(), false); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s: %v", list, err)
+			}
+		})
+	}
+}
+
 func TestSessionRejectsWrongPhoneAndEarlyClipboard(t *testing.T) {
-	fakeADB(t, `
-case "$4" in
-  -T) case "$5" in
-    *'cat > '*) cat >/dev/null ;;
-    *) echo "$SERIAL"; echo "CLIP ZGF0YQ==" ;;
-  esac ;;
-esac
-`)
 	for _, serial := range []string{"other", "paired"} {
-		t.Setenv("SERIAL", serial)
-		ready, err := session(t.Context(), "192.0.2.8:5555", "paired", "Wi-Fi", "", 1024)
-		if ready || err == nil || strings.Contains(err.Error(), "ZGF0YQ") || strings.Contains(err.Error(), "other") {
-			t.Fatalf("unexpected startup error: %v", err)
-		}
-		if strings.Contains(err.Error(), "identity") != (serial == "other") {
-			t.Errorf("incorrect identity check: %v", err)
-		}
+		t.Run(serial, func(t *testing.T) {
+			s := fakeServer(t, func(id, cmd string) string {
+				if strings.Contains(cmd, "app_process") {
+					if !strings.Contains(cmd, "= 'paired' ] && getprop ro.serialno &&") {
+						t.Error("missing device guard")
+					}
+					return serial + "\nCLIP ZGF0YQ==\n"
+				}
+				return "UCLIP_OK"
+			})
+			ready, err := session(t.Context(), sharedPhone{s, "phone"}, "paired", "Wi-Fi", "", 1024)
+			if ready || err == nil || strings.Contains(err.Error(), "ZGF0YQ") || strings.Contains(err.Error(), "other") {
+				t.Fatalf("unexpected startup error: %v", err)
+			}
+			if strings.Contains(err.Error(), "identity") != (serial == "other") {
+				t.Errorf("incorrect identity check: %v", err)
+			}
+		})
 	}
 }
 
 func TestFindPrefersUSB(t *testing.T) {
-	fakeADB(t, `
-case "$1" in
- devices) echo '192.0.2.8:5555 device'; echo 'usbphone device' ;;
- -s) echo paired ;;
-esac
-`)
+	fakeServer(t, func(id, cmd string) string {
+		if cmd == "host:devices" {
+			return "192.0.2.8:5555\tdevice\nusbphone\tdevice\n"
+		}
+		if id != "usbphone" {
+			t.Errorf("selected %s", id)
+		}
+		return "paired\nUCLIP_OK"
+	})
 	f := finder{pairing: Pairing{Serial: "paired"}}
-	if got, link, err := f.find(t.Context()); err != nil || got != "usbphone" || link != "USB" {
-		t.Fatalf("chose %q (%s)", got, link)
+	if got, link, err := f.find(t.Context()); err != nil || got == nil || link != "USB" {
+		t.Fatalf("chose %v (%s): %v", got, link, err)
 	}
 }
 
 func TestReconnectOnlySavedOfflineAddress(t *testing.T) {
-	log := filepath.Join(t.TempDir(), "commands")
-	t.Setenv("ADB_LOG", log)
-	fakeADB(t, `
-case "$1" in
- devices) echo '192.0.2.8:5555 offline'; echo '192.0.2.9:5555 offline' ;;
- *) echo "$@" >>"$ADB_LOG" ;;
-esac
-`)
+	calls := make(chan string, 8)
+	fakeServer(t, func(id, cmd string) string {
+		if cmd == "host:devices" {
+			return "192.0.2.8:5555\toffline\n192.0.2.9:5555\toffline\n"
+		}
+		if id != "" {
+			return "paired\nUCLIP_OK"
+		}
+		calls <- cmd
+		return ""
+	})
 	f := finder{pairing: Pairing{Serial: "paired", Address: "192.0.2.8:5555"}}
+	if c, _, err := f.find(t.Context()); err != nil || c == nil {
+		t.Fatalf("reconnect: %v, %v", c, err)
+	}
 	f.find(t.Context())
-	f.find(t.Context())
-	if got, err := os.ReadFile(log); err != nil || string(got) != "disconnect 192.0.2.8:5555\nconnect 192.0.2.8:5555\n" {
-		t.Fatalf("unexpected reconnect attempts: %s (%v)", got, err)
-	}
-}
-
-func TestPairRejectsUnsupportedDevices(t *testing.T) {
-	fakeADB(t, `
-case "$1" in
- devices) echo "$DEVICES" ;;
- -s) case "$4" in
-  "getprop ro.serialno") echo test ;;
-  "getprop ro.build.version.sdk") echo 28 ;;
- esac ;;
-esac
-`)
-	for list, want := range map[string]string{"one device\ntwo device": "only one", "one no permissions (missing udev rules)": "udev", "one device": "Android 10"} {
-		t.Setenv("DEVICES", list)
-		if _, err := Pair(t.Context(), false); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: got %v, want %s", list, err, want)
-		}
-	}
-}
-
-func TestServiceRecoversSharedServerBetweenPolls(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	fakeADB(t, `
-case "$*" in
-  "-H 127.0.0.1 -P 15041 devices") test -f "$HOME/running" ;;
-  *) exit 1 ;;
-esac
-`)
-	t.Setenv("INVOCATION_ID", "test")
-	t.Setenv("ADB_SERVER_SOCKET", "")
-	t.Setenv("ANDROID_ADB_SERVER_ADDRESS", "")
-	t.Setenv("ANDROID_ADB_SERVER_PORT", "15041")
-	scope := `#!/bin/sh
-[ "$*" = "--user --scope --quiet --collect -- $UCLIP_ADB start-server" ] || exit 1
-echo started >> "$HOME/starts"
-touch "$HOME/running"
-`
-	if err := os.WriteFile(filepath.Join(dir, "systemd-run"), []byte(scope), 0755); err != nil {
-		t.Fatal(err)
-	}
-	f := finder{pairing: Pairing{Serial: "paired"}}
-	for range 2 {
-		for range 2 {
-			if _, _, err := f.find(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.Remove(filepath.Join(dir, "running")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got, err := os.ReadFile(filepath.Join(dir, "starts")); err != nil || string(got) != "started\nstarted\n" {
-		t.Fatalf("expected one scoped start per outage, got %q (%v)", got, err)
+	if len(calls) != 2 || <-calls != "host:disconnect:192.0.2.8:5555" || <-calls != "host:connect:192.0.2.8:5555" {
+		t.Error("incorrect reconnect sequence")
 	}
 }
 
 func TestStartupBackoff(t *testing.T) {
-	for _, scenario := range []string{"discovery", "flapping", "flapping-after-poll", "push", "helper"} {
-		t.Run(scenario, func(t *testing.T) { testStartupBackoff(t, scenario) })
-	}
-}
-
-func testStartupBackoff(t *testing.T, scenario string) {
-	t.Setenv("SCENARIO", scenario)
-	log := filepath.Join(t.TempDir(), "attempts")
-	t.Setenv("ADB_LOG", log)
-	fakeADB(t, `
-case "$1" in
-  devices)
-    printf . >> "$ADB_LOG"
-    [ "$SCENARIO" != discovery ] || exit 1
-    echo "usb device" ;;
-  -H)
-    # Die either immediately after the restart check or one poll later.
-    if [ -e "$ADB_LOG.extra" ]; then
-      rm "$ADB_LOG.extra"
-    else
-      test -e "$ADB_LOG.running" && rm "$ADB_LOG.running"
-    fi ;;
-  -s)
-    case "$4" in
-      'getprop ro.serialno') echo paired ;;
-      -T) case "$5" in
-        *'cat > '*) [ "$SCENARIO" != push ] && cat >/dev/null ;;
-        *) echo paired; echo "ERR IllegalStateException" ;;
-      esac ;;
-    esac ;;
-esac
-`)
-	if strings.HasPrefix(scenario, "flapping") {
-		dir := t.TempDir()
-		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-		t.Setenv("INVOCATION_ID", "test")
-		t.Setenv("ADB_SERVER_SOCKET", "")
-		t.Setenv("ANDROID_ADB_SERVER_ADDRESS", "")
-		script := `#!/bin/sh
-printf . >> "$ADB_LOG"
-touch "$ADB_LOG.running"
-if [ "$SCENARIO" = flapping-after-poll ]; then touch "$ADB_LOG.extra"; fi
-`
-		if err := os.WriteFile(filepath.Join(dir, "systemd-run"), []byte(script), 0755); err != nil {
-			t.Fatal(err)
+	var r retryDelay
+	now := time.Unix(1, 0)
+	failure := errors.New("helper exited")
+	for _, secs := range []int{3, 6, 12, 24, 48, 60, 60} {
+		delay := r.failure(now, failure)
+		if delay != time.Duration(secs)*time.Second {
+			t.Fatalf("got %s, want %ds", delay, secs)
 		}
+		now = now.Add(delay + 3*time.Second) // one healthy poll
 	}
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-		defer cancel()
-		if err := Run(ctx, Pairing{Serial: "paired"}, 0, 1024); err != context.DeadlineExceeded {
-			t.Fatal(err)
-		}
-	})
-	// Failures at 0, 3, 9, 21, 45, 93 and 153 seconds (one-minute cap).
-	// One extra healthy poll adds 3s between failures, still seven starts.
-	if attempts, err := os.ReadFile(log); err != nil || len(attempts) != 7 {
-		t.Fatalf("expected 7 attempts, got %d (%v)", len(attempts), err)
+	if got := r.failure(now.Add(time.Minute), failure); got != 3*time.Second {
+		t.Fatalf("after recovery: %s", got)
 	}
-}
-
-func TestDiscoveryRecoversAfterStablePolling(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "polls")
-	t.Setenv("ADB_LOG", path)
-	fakeADB(t, `
-printf . >> "$ADB_LOG"
-polls=$(cat "$ADB_LOG")
-# Two outages separated by twenty successful three-second polls.
-[ "${#polls}" -gt 2 ] && [ "${#polls}" -le 22 ]
-`)
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 74*time.Second)
-		defer cancel()
-		if err := Run(ctx, Pairing{Serial: "paired"}, 0, 1024); err != context.DeadlineExceeded {
-			t.Fatal(err)
-		}
-	})
-	// Fail at 0s and 3s. Healthy polls run from 9s through 66s. After
-	// failing again at 69s, retry at 72s instead of waiting another 12s.
-	if polls, err := os.ReadFile(path); err != nil || len(polls) != 24 {
-		t.Fatalf("expected 24 polls, got %d (%v)", len(polls), err)
+	if got := r.failure(now.Add(2*time.Minute), errAccessDenied); got != time.Minute {
+		t.Fatalf("denied: %s", got)
 	}
 }

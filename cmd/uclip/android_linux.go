@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 
@@ -55,10 +54,6 @@ func startAndroid(ctx context.Context, cfg *config.Config, logger *log.Logger, w
 	}
 	if err != nil {
 		logger.Printf("android: sync off: read %s: %v", androidPairingPath(), err)
-		return
-	}
-	if _, err := exec.LookPath(android.ADBPath()); err != nil {
-		logger.Printf("android: sync off: install adb (android-tools): %v", err)
 		return
 	}
 	startBridge(ctx, wg, logger, "android", func() error {

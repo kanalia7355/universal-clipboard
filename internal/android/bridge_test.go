@@ -122,11 +122,10 @@ func TestSyncNeedsDaemonStream(t *testing.T) {
 func TestHelperStartup(t *testing.T) {
 	for line, want := range map[string]string{"READY": "", "ERR NoSuchMethodException": "unavailable", "ERR SecurityException": "denied", "CLIP private": "failed"} {
 		lines := make(chan string, 3)
-		lines <- "paired"
 		lines <- "framework diagnostics"
 		lines <- line
 		close(lines)
-		err := awaitHelper(t.Context(), lines, "paired")
+		err := awaitHelper(t.Context(), lines)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private")) {
 			t.Errorf("%s: %v", line, err)
 		}

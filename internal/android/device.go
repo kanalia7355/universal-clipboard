@@ -13,8 +13,9 @@ import (
 // Pairing identifies the paired phone. Serial is its hardware serial
 // (ro.serialno), which stays the same whether adb reaches it over USB or Wi-Fi.
 type Pairing struct {
-	Serial  string `json:"serial"`
-	Address string `json:"address,omitempty"` // ip:port for adb tcpip, if enabled
+	Serial    string `json:"serial"`
+	USBSerial string `json:"usb_serial,omitempty"`
+	Address   string `json:"address,omitempty"` // ip:port for adb tcpip, if enabled
 }
 
 // Pair waits for one authorized phone on USB and returns its pairing.
@@ -66,16 +67,21 @@ func Pair(ctx context.Context, wifi bool) (Pairing, error) {
 		}
 	}
 
-	serial, err := shell(ctx, phone.transport, "getprop ro.serialno")
+	conn, err := phone.connect(ctx, true)
+	if err != nil {
+		return Pairing{}, err
+	}
+	defer conn.Close()
+	serial, err := shell(ctx, conn, "getprop ro.serialno")
 	if err != nil {
 		return Pairing{}, fmt.Errorf("read phone serial: %w", err)
 	}
 	if serial == "" || serial == "unknown" {
 		return Pairing{}, errors.New("phone has no usable hardware serial")
 	}
-	model, _ := shell(ctx, phone.transport, "getprop ro.product.model")
-	release, _ := shell(ctx, phone.transport, "getprop ro.build.version.release")
-	sdk, _ := shell(ctx, phone.transport, "getprop ro.build.version.sdk")
+	model, _ := shell(ctx, conn, "getprop ro.product.model")
+	release, _ := shell(ctx, conn, "getprop ro.build.version.release")
+	sdk, _ := shell(ctx, conn, "getprop ro.build.version.sdk")
 	api, err := strconv.Atoi(sdk)
 	if err != nil {
 		return Pairing{}, errors.New("could not read Android API level")
@@ -83,17 +89,20 @@ func Pair(ctx context.Context, wifi bool) (Pairing, error) {
 	if api < 29 {
 		return Pairing{}, fmt.Errorf("Android %s is too old. UClip needs Android 10 or newer", release)
 	}
-	if xiaomi(ctx, phone.transport) {
+	if xiaomi(ctx, conn) {
 		// HyperOS and MIUI hide other apps' copies from adb unless this
 		// Xiaomi permission (MIUIOP 10053, read clipboard) is allowed.
-		if _, err := shell(ctx, phone.transport, "appops set com.android.shell "+xiaomiClipboardOp+" allow"); err != nil {
+		if _, err := shell(ctx, conn, "appops set com.android.shell "+xiaomiClipboardOp+" allow"); err != nil {
 			return Pairing{}, fmt.Errorf("allow clipboard reads on this Xiaomi phone: %w", err)
 		}
 		fmt.Fprintln(os.Stderr, "Allowed adb to read the clipboard (Xiaomi permission MIUIOP 10053).")
 	}
 	pairing := Pairing{Serial: serial}
+	if phone.transport != serial && !strings.HasPrefix(phone.transport, "emulator-") {
+		pairing.USBSerial = phone.transport
+	}
 	if wifi {
-		addr, err := enableWifi(ctx, phone.transport)
+		addr, err := enableWifi(ctx, conn)
 		if err != nil {
 			return Pairing{}, err
 		}

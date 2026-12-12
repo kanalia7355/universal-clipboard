@@ -8,12 +8,14 @@ For Android, jump to [Linux and Android setup](#linux-and-android-setup).
 
 UClip can also [sync Linux and macOS desktops](#desktop-sync) over Tailscale or a self-hosted relay.
 
+On Linux, one `uclip up` process owns the desktop clipboard and runs both phone bridges. It talks directly to Wayland (with data-control support) or X11, including XWayland. It can use existing system services such as Tailscale, `usbmuxd` for iPhone, or a shared adb server for Android. The Android helper runs on the phone.
+
 ## Linux and iPhone setup
 
-Run setup as your normal user in a graphical session with systemd user services. You'll need Go 1.26+, `usbmuxd`, and either `wl-clipboard` for Wayland or `xclip` for X11. On Arch Linux or Omarchy with Wayland, run
+Run setup as your normal user in a graphical session with systemd user services. You'll need Go 1.26+ and `usbmuxd`. On Arch Linux or Omarchy with Wayland, run
 
 ```bash
-sudo pacman -S --needed go wl-clipboard usbmuxd
+sudo pacman -S --needed go usbmuxd
 ```
 
 Only pair with a computer you trust. Pairing grants access to device services beyond the clipboard, and copied text can reach your configured UClip peers.
@@ -43,10 +45,10 @@ Once you see **Ready for native text copy and paste**, copy a sentence in Notes 
 
 ## Linux and Android setup
 
-Android 10 or newer works over USB or Wi-Fi through adb. You'll need Go 1.26+, `adb`, and either `wl-clipboard` for Wayland or `xclip` for X11. On Arch Linux or Omarchy with Wayland, run
+Android 10 or newer works over USB or Wi-Fi. You'll need Go 1.26+ and permission to access the phone over USB. On Arch Linux or Omarchy, install the USB device rules with
 
 ```bash
-sudo pacman -S --needed go wl-clipboard android-tools
+sudo pacman -S --needed go android-udev
 ```
 
 Only allow USB debugging for a computer you trust. It grants that computer broad control of the phone, and copied text can reach your configured UClip peers.
@@ -62,11 +64,15 @@ uclip setup --android --wifi
 
 Use `--wifi` only on trusted networks. It enables adb over TCP until reboot, even when sync is paused. On Android 11 or newer, prefer **Wireless debugging**.
 
-For **USB setup**, omit `--wifi`. UClip can also use an existing wireless adb connection to the same phone. With `--wifi`, setup runs `adb tcpip 5555` and saves the phone's address. Android turns this off when the phone restarts, so plug it in and rerun `uclip setup --android --wifi` after a reboot. For Android 11+ **Wireless debugging**, first run `uclip setup --android` with the USB cable connected. Then pair with `adb pair` and connect wirelessly with `adb connect`. UClip checks the hardware serial on every connection. `--reuse` keeps the saved connection settings and skips USB enrollment.
+For **USB only**, omit `--wifi`. With `--wifi`, UClip switches the phone to adb TCP port 5555 and saves its address. After rebooting the phone, stop UClip, reconnect the cable and rerun `uclip setup --android --wifi`. UClip checks the hardware serial on every connection. Use `--reuse` to keep the saved settings and skip USB enrollment.
 
-Android sync runs inside the main `uclip` service, so there is no separate service. Each time the phone connects, UClip copies a small [clipboard helper](internal/android/server/src/dev/uclip/Server.java) to `/data/local/tmp` and runs it as the adb shell user, the same way scrcpy does. The shell user may read the clipboard in the background. The helper stops when the connection closes. Its file stays in the temporary directory. Like the iPhone bridge, the [Android bridge](internal/android) pushes phone copies to `/v1/android/push` and receives new desktop copies from `/v1/android/stream`. Both endpoints accept only loopback connections.
+**Direct connection.** When no adb server is running, UClip speaks the Android debugging protocol itself. You can leave Android platform-tools uninstalled. On first direct USB setup, UClip saves its own private key in `~/.config/uclip/android.key`. Keep this file private. If you previously paired through another adb server, approve UClip separately by running `uclip setup --android` over USB, adding `--wifi` if needed.
 
-On Android 12 and newer, the phone shows **Shell pasted from your clipboard** once for each new copy UClip picks up. To hide it, turn off **Settings → Privacy → Show clipboard access**, or run `adb shell settings put secure clipboard_show_access_notifications 0`. This hides the notice for every app, not just UClip. Follow the connection with
+**Sharing with Android Studio or scrcpy.** Only one program can own the USB debugging interface at a time. Run `uclip stop` before pairing again or switching to another USB client. Start your usual adb server first, then run `uclip start`. UClip uses the existing server directly without launching or stopping it. Android 11+ **Wireless debugging** also uses an existing server. After USB setup, use platform-tools to run `adb pair` and `adb connect` for that phone.
+
+Each time the phone connects, UClip copies a small [clipboard helper](internal/android/server/src/dev/uclip/Server.java) to `/data/local/tmp` and runs it as the adb shell user, the same way scrcpy does. The shell user may read the clipboard in the background. The helper stops when the connection closes. Its file stays in the temporary directory. Like the iPhone bridge, the [Android bridge](internal/android) pushes phone copies to `/v1/android/push` and receives new desktop copies from `/v1/android/stream`. Both endpoints accept only loopback connections.
+
+On Android 12 and newer, the phone shows **Shell pasted from your clipboard** once for each new copy UClip picks up. To hide it, turn off **Settings → Privacy → Show clipboard access**. This hides the notice for every app, not just UClip. Follow the connection with
 
 ```bash
 journalctl --user -u uclip -f
@@ -78,9 +84,9 @@ To pause only Android sync, run `uclip stop --android`. Run `uclip start --andro
 
 `uclip upgrade` keeps the pairing, which lives in `~/.config/uclip/android.json`. To forget the phone on Linux, pause Android sync and remove that file. To revoke access, turn off **USB debugging** or tap **Revoke USB debugging authorizations** on the phone.
 
-**Xiaomi, Redmi and POCO phones (HyperOS, MIUI).** These phones hide other apps' copies from adb, so phone-to-computer sync needs Xiaomi's own read-clipboard permission. Setup grants it with `adb shell appops set com.android.shell 10053 allow` and prints a line saying so. To undo it, run the same command with `ignore` instead of `allow`.
+**Xiaomi, Redmi and POCO phones (HyperOS, MIUI).** These phones hide other apps' copies from adb, so phone-to-computer sync needs Xiaomi's own read-clipboard permission. Setup grants permission 10053 for the shell user and prints a notice. To undo it with platform-tools, run `adb shell appops set com.android.shell 10053 ignore`.
 
-**Troubleshooting.** If the log stays on **android: waiting for the paired phone**, run `adb devices`. A phone listed as `unauthorized` needs the prompt accepted. One listed as `offline` needs reconnecting. A missing Wi-Fi phone usually restarted or changed networks, so plug it in and rerun setup. After repeated adb or helper startup failures, UClip waits up to a minute between retries. The helper syncs plain text up to 256 KiB or your configured limit, whichever is smaller. It skips clips marked sensitive by Android apps.
+**Troubleshooting.** If the log stays on **android: waiting for the paired phone**, check the data cable, USB permissions and debugging approval. If you already use a shared server, check `adb devices` for an offline or unauthorized phone. A missing Wi-Fi phone usually restarted or changed networks, so plug it in and rerun setup. After repeated adb or helper startup failures, UClip waits up to a minute between retries. The helper syncs plain text up to 256 KiB or your configured limit, whichever is smaller. It skips clips marked sensitive by Android apps.
 
 ## Start and stop sync
 
@@ -127,7 +133,7 @@ The [Go bridge](internal/iphone) uses [go-ios](https://github.com/danielpaulus/g
 
 ## Desktop sync
 
-Install Go 1.26+ and the Xcode Command Line Tools on macOS. On Linux, use the graphical session and clipboard tools above. Desktop-only installs can skip `usbmuxd`.
+Install Go 1.26+ and the Xcode Command Line Tools on macOS. On Linux, use Go 1.26+ in a graphical session with systemd user services. UClip queries the Tailscale service over its local socket. Set `TS_SOCKET` before setup for a custom socket path.
 
 On each desktop, sign in to Tailscale with the same account and run
 
@@ -137,7 +143,7 @@ uclip setup
 uclip status
 ```
 
-From a checkout, `make install` builds and starts the desktop service. Linux uses systemd and macOS uses a LaunchAgent. The iPhone setup already includes the desktop service.
+From a checkout, `make install` builds and starts the desktop service. Linux uses systemd and macOS uses a LaunchAgent. Either phone setup includes the desktop service.
 
 ### Optional encrypted relay
 
@@ -171,10 +177,12 @@ uclip keygen        # Generate a 256-bit shared secret
 uclip relay         # Run a standalone relay in the foreground
 ```
 
+On Linux, `uclip copy` hands the selection to the running daemon through a private socket in `$XDG_RUNTIME_DIR`. For standalone copies when the daemon is off, install `wl-clipboard` on Wayland or `xclip` on X11 so the selection remains available after the command exits.
+
 Setup already starts UClip. Running `uclip up` again confirms the daemon is running and leaves its settings unchanged.
 
 Desktop sync also supports experimental image and file transfers with `uclip up --images --files`.
 
 ## Development
 
-`make build` produces `dist/uclip`. The Android helper ships prebuilt as `internal/android/uclip-server.dex`. After changing its Java source, run `make android-server`, using JDK 17, Android SDK platform 36 and build-tools 36.0.0. Run `make test` for the full Go test suite with race detection, or `make test-iphone` or `make test-android` for one bridge's tests. Both use simulated devices and require no phone.
+`make build` produces `dist/uclip`. The Android helper ships prebuilt as `internal/android/uclip-server.dex`. After changing its Java source, run `make android-server`, using JDK 17, Android SDK platform 36 and build-tools 36.0.0. Run `make test` for the full Go test suite with race detection, or `make test-iphone` or `make test-android` for one bridge's tests. The bridge tests use simulated devices and require no phone. Linux clipboard tests use an isolated X server when Xvfb is available.
