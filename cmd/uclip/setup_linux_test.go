@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -262,5 +263,45 @@ func TestUpgradeLeavesOtherPhoneServiceAlone(t *testing.T) {
 	want := filepath.Join(home, "bin", "systemctl") + " --user try-restart uclip.service --job-mode=ignore-dependencies\n"
 	if err != nil || string(got) != want {
 		t.Fatalf("unexpected action: %q, %v", got, err)
+	}
+}
+
+func TestPauseIPhone(t *testing.T) {
+	home := setupHome(t)
+	path := filepath.Join(home, "config/uclip/config.json")
+	if err := installFile(path, []byte(`{"custom":"keep","device_id":"unchanged"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"stop", "start"} {
+		if err := runCLI(action, "--iphone"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(got), `"custom": "keep"`) || !strings.Contains(string(got), `"device_id": "unchanged"`) || !strings.Contains(string(got), `"iphone_enabled": `+strconv.FormatBool(action == "start")) {
+			t.Fatalf("unexpected config after %s: %s (%v)", action, got, err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(home, "calls"))
+	if err != nil || !strings.Contains(string(got), "--user try-restart uclip.service") || !strings.Contains(string(got), "--user restart uclip.service") {
+		t.Fatalf("unexpected calls: %s (%v)", got, err)
+	}
+}
+
+func TestFailedSetupKeepsLegacyUnit(t *testing.T) {
+	home := setupHome(t)
+	if err := installFile(legacyIPhoneUnit(), []byte("[Service]\nExecStart=:\"/bin/uclip\" iphone --wifi\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != enable ]\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installUnit("uclip", "[Service]\n", false); err == nil {
+		t.Fatal("wanted enable failure")
+	}
+	if !hasLegacyIPhoneUnit() {
+		t.Fatal("setup removed the previous service before enabling its replacement")
 	}
 }

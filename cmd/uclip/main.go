@@ -192,8 +192,16 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 
 	// Phone bridges run inside this service and stop with it.
 	var phones sync.WaitGroup
-	defer phones.Wait()
-	startIPhone(ctx, cfg, logger, &phones)
+	defer func() {
+		cancel()
+		phones.Wait()
+	}()
+	// Pairings belong to the default profile and use its local HTTP listener.
+	if c.String("config") == config.DefaultPath() && c.String("listen") == "" {
+		if !c.Bool("external-iphone") {
+			startIPhone(ctx, cfg, logger, &phones)
+		}
+	}
 
 	logger.Printf("uclip %s started on %s (%s) mode=%s encrypted=%v",
 		usync.Version, cfg.DeviceName, runtime.GOOS, cfg.Mode, cipher != nil)

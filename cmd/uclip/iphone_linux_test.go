@@ -32,11 +32,7 @@ func (b *syncBuffer) String() string {
 }
 
 func TestStartIPhoneRetriesBridge(t *testing.T) {
-	home := setupHome(t)
-	// No separate uclip-iphone service is enabled.
-	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	setupHome(t)
 	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -48,13 +44,13 @@ func TestStartIPhoneRetriesBridge(t *testing.T) {
 		wifi bool
 	}
 	calls := make(chan call, 8)
-	oldRun, oldDelay := runIPhoneBridge, iphoneRestartDelay
+	oldRun, oldDelay := runIPhoneBridge, bridgeRestartDelay
 	runIPhoneBridge = func(_ context.Context, id string, wifi bool, _, _ int) error {
 		calls <- call{id, wifi}
 		return errors.New("phone asleep")
 	}
-	iphoneRestartDelay = time.Millisecond
-	t.Cleanup(func() { runIPhoneBridge, iphoneRestartDelay = oldRun, oldDelay })
+	bridgeRestartDelay = time.Millisecond
+	t.Cleanup(func() { runIPhoneBridge, bridgeRestartDelay = oldRun, oldDelay })
 
 	var out syncBuffer
 	var wg sync.WaitGroup
@@ -78,7 +74,13 @@ func TestStartIPhoneRetriesBridge(t *testing.T) {
 }
 
 func TestStartIPhoneDefersToOldService(t *testing.T) {
-	setupHome(t) // its systemctl reports every unit as enabled
+	setupHome(t)
+	if err := installFile(legacyIPhoneUnit(), []byte("[Service]\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(iphoneSettingsPath(), []byte(`{"wifi":true}`)); err != nil {
+		t.Fatal(err)
+	}
 	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +92,7 @@ func TestStartIPhoneDefersToOldService(t *testing.T) {
 	var wg sync.WaitGroup
 	startIPhone(context.Background(), config.Default(), log.New(&out, "", 0), &wg)
 	wg.Wait()
-	if called || !bytes.Contains([]byte(out.String()), []byte("uclip-iphone service is still enabled")) {
+	if called || !bytes.Contains([]byte(out.String()), []byte("separate uclip-iphone service")) {
 		t.Fatalf("expected to defer to the old service (called=%v):\n%s", called, out.String())
 	}
 }
@@ -106,5 +108,41 @@ func TestStartIPhoneWithoutPairingDoesNothing(t *testing.T) {
 	wg.Wait()
 	if called {
 		t.Fatal("bridge started without a pairing")
+	}
+}
+
+func TestUpgradeDoesNotResumeDisabledIPhone(t *testing.T) {
+	home := setupHome(t)
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != is-enabled ]\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(home, "config/systemd/user/uclip-iphone.service")
+	if err := installFile(old, []byte("[Service]\nExecStart=:\"/bin/uclip\" iphone --wifi\n")); err != nil {
+		t.Fatal(err)
+	}
+	oldRun := runIPhoneBridge
+	defer func() { runIPhoneBridge = oldRun }()
+	for _, step := range []string{"upgrade", "desktop setup"} {
+		if step == "desktop setup" {
+			if err := runCLI("setup"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		called := false
+		runIPhoneBridge = func(context.Context, string, bool, int, int) error { called = true; cancel(); return nil }
+		var wg sync.WaitGroup
+		startIPhone(ctx, config.Default(), log.New(&syncBuffer{}, "", 0), &wg)
+		wg.Wait()
+		cancel()
+		if called {
+			t.Errorf("%s resumed a disabled phone", step)
+		}
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("disabled unit was removed")
 	}
 }

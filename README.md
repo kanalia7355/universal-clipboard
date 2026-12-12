@@ -43,7 +43,7 @@ Once you see **Ready for native text copy and paste**, copy a sentence in Notes 
 
 Run `uclip stop` to stop background sync, including iPhone sync. Run `uclip start` to resume without pairing again. Both commands leave your login settings and any standalone relay unchanged. If you started `uclip up` in the foreground, press **Ctrl+C** in that terminal.
 
-To pause one phone and keep the rest syncing, run `uclip stop --iphone`. Resume it with `uclip start --iphone`. Unlike `uclip stop`, the pause stays in effect after you log in again, because it sets `iphone_enabled` in `~/.config/uclip/config.json`.
+To pause iPhone sync and keep desktops syncing, run `uclip stop --iphone`. Resume it with `uclip start --iphone`. The pause survives login because it sets `iphone_enabled` in `~/.config/uclip/config.json`.
 
 ### Manage iPhone sync
 
@@ -68,7 +68,9 @@ Starting with v0.3.0, run `uclip upgrade --check` to check for a newer stable re
 
 **Coming from an older version?** Rerun `go install github.com/narasaka/universal-clipboard/cmd/uclip@latest` first. Then run `uclip setup --iphone --reuse --wifi` to switch from the Python helper to the Go bridge without pairing again. Omit `--wifi` for USB only. Desktop-only users can run `uclip setup`. UClip leaves the previous Python environment untouched.
 
-Earlier versions ran iPhone sync as a separate `uclip-iphone` service. `uclip upgrade` keeps that service running, and the main service leaves iPhone sync to it. To move iPhone sync into the main `uclip` service, run `uclip setup --iphone --reuse --wifi` once. Setup removes the old service.
+**Upgrading from v0.3.0?** An upgrade keeps the separate iPhone service and its current state. Run `uclip setup` to move an enabled service into the desktop daemon and preserve its Wi-Fi setting. A disabled service stays disabled. To explicitly enable and migrate it, run `uclip setup --iphone --reuse --wifi` (omit `--wifi` for USB only).
+
+For foreground debugging, run `uclip stop`, then `uclip up --external-iphone`. In another terminal, run `uclip iphone` with `--wifi` if needed. Keep the daemon running while the bridge uses its local API. Custom `--config` paths and `--listen` overrides skip the built-in phone bridge.
 
 ### Troubleshooting
 

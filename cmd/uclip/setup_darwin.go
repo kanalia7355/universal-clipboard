@@ -52,7 +52,7 @@ func manageService(action string) error {
 func setupFlags() []cli.Flag           { return nil }
 func addPlatformCommands(*cli.Command) {}
 
-func setPhoneSync(string, bool) error {
+func setPhoneSync(string) error {
 	return errors.New("--iphone controls phone sync, which runs only on Linux")
 }
 

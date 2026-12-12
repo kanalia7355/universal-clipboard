@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -47,20 +46,18 @@ func runSetup(ctx context.Context, c *cli.Command) error {
 		if _, err := net.ResolveTCPAddr("tcp", relay); err != nil {
 			return fmt.Errorf("relay address: %w", err)
 		}
-		if err := installUnits(map[string]string{
-			"uclip-relay": `[Unit]
+		if err := installUnit("uclip-relay", `[Unit]
 Description=UClip encrypted clipboard relay
 After=network-online.target
 
 [Service]
-ExecStart=:` + unitArg(bin) + " relay --listen " + unitArg(relay) + `
+ExecStart=:`+unitArg(bin)+" relay --listen "+unitArg(relay)+`
 Restart=always
 RestartSec=2
 
 [Install]
 WantedBy=default.target
-`,
-		}); err != nil {
+`, false); err != nil {
 			return err
 		}
 		setupComplete("Relay configured on "+relay+".", "Status  systemctl --user status uclip-relay")
@@ -79,8 +76,7 @@ WantedBy=default.target
 		return err
 	}
 
-	units := map[string]string{
-		"uclip": `[Unit]
+	unit := `[Unit]
 Description=UClip desktop clipboard sync
 After=graphical-session.target network-online.target
 PartOf=graphical-session.target
@@ -92,8 +88,7 @@ RestartSec=2
 ` + unitEnv("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME") + `
 [Install]
 WantedBy=default.target
-`,
-	}
+`
 	if phone {
 		if !cfg.IPhoneEnabled {
 			return fmt.Errorf("set iphone_enabled to true in %s to use the iPhone helper", config.DefaultPath())
@@ -102,10 +97,7 @@ WantedBy=default.target
 			return err
 		}
 	}
-	if err := removeIPhoneUnit(); err != nil {
-		return err
-	}
-	if err := installUnits(units); err != nil {
+	if err := installUnit("uclip", unit, phone); err != nil {
 		return err
 	}
 	if !phone {
@@ -139,7 +131,7 @@ func unitEnv(keys ...string) string {
 	return env.String()
 }
 
-func manageService(action string) error {
+func checkService() error {
 	state, err := exec.Command("systemctl", "--user", "show", "--property=LoadState", "--value", "uclip.service").Output()
 	if err != nil {
 		return fmt.Errorf("check UClip user service: %w", err)
@@ -148,6 +140,13 @@ func manageService(action string) error {
 		return errNoService
 	}
 
+	return nil
+}
+
+func manageService(action string) error {
+	if err := checkService(); err != nil {
+		return err
+	}
 	// PartOf=uclip.service propagates stops to the iPhone helper, but starts
 	// must explicitly include the helper when the user has enabled it.
 	args := []string{"--user", action, "uclip.service"}
@@ -157,26 +156,28 @@ func manageService(action string) error {
 	return runCommand("systemctl", args...)
 }
 
-func installUnits(units map[string]string) error {
+func installUnit(name, content string, explicitIPhone bool) error {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return err
 	}
-	var names []string
-	for name, content := range units {
-		file := name + ".service"
-		if err := installFile(filepath.Join(dir, "systemd", "user", file), []byte(content)); err != nil {
-			return err
-		}
-		names = append(names, file)
+	file := name + ".service"
+	if err := installFile(filepath.Join(dir, "systemd", "user", file), []byte(content)); err != nil {
+		return err
 	}
 	if err := runCommand("systemctl", "--user", "daemon-reload"); err != nil {
 		return err
 	}
-	if err := runCommand("systemctl", append([]string{"--user", "enable", "--quiet"}, names...)...); err != nil {
+	if err := runCommand("systemctl", "--user", "enable", "--quiet", file); err != nil {
 		return err
 	}
-	return runCommand("systemctl", append([]string{"--user", "restart"}, names...)...)
+	// Keep the previous helper until the replacement unit is installed.
+	if name == "uclip" {
+		if err := removeIPhoneUnit(explicitIPhone); err != nil {
+			return err
+		}
+	}
+	return runCommand("systemctl", "--user", "restart", file)
 }
 
 func pairingPath() string {
@@ -225,8 +226,10 @@ func setupIPhone(ctx context.Context, wifi, reuse bool) error {
 }
 
 func addPlatformCommands(cmd *cli.Command) {
+	up := cmd.Command("up")
+	up.Flags = append(up.Flags, &cli.BoolFlag{Name: "external-iphone", Usage: "leave the iPhone bridge to a separate uclip iphone process"})
 	cmd.Commands = append(cmd.Commands, &cli.Command{
-		Name: "iphone", Usage: "Run the paired iPhone bridge in the foreground (uclip up already runs it; stop the service first)",
+		Name: "iphone", Usage: "Run the paired iPhone bridge in the foreground (use with uclip up --external-iphone)",
 		Flags:  []cli.Flag{&cli.BoolFlag{Name: "wifi", Usage: "also discover the paired phone over Wi-Fi"}},
 		Action: runIPhone,
 		Commands: []*cli.Command{{
@@ -295,37 +298,39 @@ func restartUpgradedServices(bin string) error {
 	return runCommand("systemctl", args...)
 }
 
-// setPhoneSync pauses or resumes one phone by saving iphone_enabled and then restarts the service so it takes effect. stop
-// leaves a stopped service stopped; start starts it.
-func setPhoneSync(action string, phone bool) error {
-	enable := action == "start"
-	if phone && exec.Command("systemctl", "--user", "is-enabled", "--quiet", "uclip-iphone.service").Run() == nil {
-		return errors.New("iPhone sync still runs in the separate uclip-iphone service. Run uclip setup --iphone --reuse (add --wifi if you use it) first")
+// Update only the selected setting. Preserve other fields, including ones
+// that this version of the CLI doesn't recognize.
+func setPhoneSync(action string) error {
+	if hasLegacyIPhoneUnit() {
+		return errors.New("run uclip setup --iphone --reuse (add --wifi if you use it) to migrate the separate iPhone service first")
+	}
+	serviceErr := checkService()
+	if serviceErr != nil && !errors.Is(serviceErr, errNoService) {
+		return serviceErr
 	}
 	path := config.DefaultPath()
-	cfg, err := config.Load(path)
+	if _, err := config.Load(path); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	var names, flags []string
-	if phone {
-		cfg.IPhoneEnabled = enable
-		names, flags = append(names, "iPhone"), append(flags, "--iphone")
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		return errors.New("expected a JSON object in config.json")
 	}
-	if err := config.Save(path, cfg); err != nil {
+	enable := action == "start"
+	fields["iphone_enabled"] = json.RawMessage(strconv.FormatBool(enable))
+	data, err = json.MarshalIndent(fields, "", "  ")
+	if err != nil {
 		return err
 	}
-	what := strings.Join(names, " and ") + " sync"
-	state, err := exec.Command("systemctl", "--user", "show", "--property=LoadState", "--value", "uclip.service").Output()
-	if err != nil {
-		return fmt.Errorf("check UClip user service: %w", err)
+	if err := installFile(path, append(data, '\n')); err != nil {
+		return err
 	}
-	if strings.TrimSpace(string(state)) == "not-found" {
-		onOff := "off"
-		if enable {
-			onOff = "on"
-		}
-		fmt.Printf("Saved %s as %s. Run uclip setup to start background sync.\n", what, onOff)
+	if serviceErr != nil {
+		fmt.Println("Saved iPhone sync setting. Run uclip setup to start background sync.")
 		return nil
 	}
 	restart := "try-restart"
@@ -333,26 +338,21 @@ func setPhoneSync(action string, phone bool) error {
 		restart = "restart"
 	}
 	if err := runCommand("systemctl", "--user", restart, "uclip.service"); err != nil {
-		return err
+		return fmt.Errorf("saved phone settings, but could not apply them: %w", err)
 	}
 	if enable {
-		fmt.Println(successTitle(what + " resumed."))
-		fmt.Println("  Check sync with uclip status.")
+		fmt.Println(successTitle("iPhone sync enabled."))
 	} else {
-		fmt.Println(successTitle(what + " paused."))
-		fmt.Printf("  It stays paused after login. Resume with uclip start %s.\n", strings.Join(flags, " "))
+		fmt.Println(successTitle("iPhone sync paused."))
+		fmt.Println("  It stays paused after login. Resume with uclip start --iphone.")
 	}
 	return nil
 }
 
 // removeIPhoneUnit retires the separate iPhone service that earlier setups
 // installed. The daemon now runs iPhone sync itself.
-func removeIPhoneUnit() error {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return err
-	}
-	unit := filepath.Join(dir, "systemd", "user", "uclip-iphone.service")
+func removeIPhoneUnit(explicit bool) error {
+	unit := legacyIPhoneUnit()
 	data, err := os.ReadFile(unit)
 	if os.IsNotExist(err) {
 		return nil
@@ -360,10 +360,23 @@ func removeIPhoneUnit() error {
 	if err != nil {
 		return err
 	}
-	// The old unit held the Wi-Fi choice as "uclip iphone --wifi". Keep it,
-	// unless iPhone setup has just saved a new choice.
-	if _, err := os.Stat(iphoneSettingsPath()); os.IsNotExist(err) {
-		settings, _ := json.Marshal(iphoneSettings{WiFi: unitUsesWifi(string(data))})
+	if !explicit {
+		wifi, managed := legacyIPhoneWifi(string(data))
+		if !managed {
+			// Leave custom units and pre-Go helpers to explicit iPhone setup.
+			return nil
+		}
+		// Desktop setup must not turn a disabled bridge back on.
+		if exec.Command("systemctl", "--user", "is-enabled", "--quiet", "uclip-iphone.service").Run() != nil {
+			return nil
+		}
+		if _, err := savedPhone(); err != nil {
+			return nil
+		}
+		settings, err := json.Marshal(iphoneSettings{WiFi: wifi})
+		if err != nil {
+			return err
+		}
 		if err := installFile(iphoneSettingsPath(), append(settings, '\n')); err != nil {
 			return err
 		}
@@ -374,11 +387,18 @@ func removeIPhoneUnit() error {
 	return os.Remove(unit)
 }
 
-func unitUsesWifi(unit string) bool {
+// Recognize the two ExecStart forms written by v0.3.0.
+func legacyIPhoneWifi(unit string) (wifi, managed bool) {
 	for _, line := range strings.Split(unit, "\n") {
-		if strings.HasPrefix(line, "ExecStart=") && slices.Contains(strings.Fields(line), "--wifi") {
-			return true
+		if !strings.HasPrefix(line, `ExecStart=:"`) {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(line, `" iphone --wifi`):
+			return true, true
+		case strings.HasSuffix(line, `" iphone`):
+			return false, true
 		}
 	}
-	return false
+	return false, false
 }
