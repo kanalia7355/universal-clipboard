@@ -20,8 +20,6 @@ import (
 	"github.com/narasaka/universal-clipboard/internal/tailscale"
 )
 
-const Version = "0.1.0"
-
 // PeerStatus describes a known sync peer for `uclip status` / `uclip peers`.
 type PeerStatus struct {
 	HostName   string    `json:"host_name"`

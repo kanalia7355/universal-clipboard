@@ -21,6 +21,8 @@ go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
 uclip setup --iphone --wifi
 ```
 
+Run `uclip version` to check the installed release. To install a specific release, replace `@latest` with its tag, for example `@v0.2.0`.
+
 Go's binary directory must be on your `PATH`. It defaults to `~/go/bin` unless you set `GOBIN` or `GOPATH`. **From a checkout**, you can replace both commands with `make install SETUP_FLAGS="--iphone --wifi"`. This installs to `~/.local/bin` by default.
 
 1. Connect **one unlocked iPhone by USB** using a data cable. Setup waits up to two minutes and continues automatically. Tap **Trust** if prompted.
@@ -100,6 +102,7 @@ Generate a shared secret once with `uclip keygen`. On each desktop, set `mode`, 
 ## CLI reference
 
 ```bash
+uclip version       # Print the installed CLI version
 uclip setup --help  # Show service setup options
 uclip start         # Resume background sync
 uclip stop          # Stop background sync until started again or next login
