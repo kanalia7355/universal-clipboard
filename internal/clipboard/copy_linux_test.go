@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"testing"
@@ -108,7 +109,20 @@ func TestNativeX11Copy(t *testing.T) {
 	}
 	// An XWayland session without a data-control manager must use the
 	// same INCR path as an X11-only session.
-	t.Setenv("WAYLAND_DISPLAY", "missing-compositor")
+	listener := testWaylandSocket(t)
+	go func() {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		control := wlControl{conn}
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		var requests [24]byte // get_registry and sync
+		if _, err := io.ReadFull(conn, requests[:]); err == nil {
+			control.request(wlSync, 0, wlWords(0), nil)
+		}
+	}()
 	owner, err := New(Options{})
 	if err != nil {
 		t.Fatal(err)

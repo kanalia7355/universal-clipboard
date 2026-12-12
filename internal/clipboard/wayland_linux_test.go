@@ -33,21 +33,60 @@ func controlPair(t *testing.T) (wlControl, wlControl) {
 	return conn(pair[0]), conn(pair[1])
 }
 
+func testWaylandSocket(t *testing.T) *net.UnixListener {
+	t.Helper()
+	path := t.TempDir() + "/wl"
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	t.Setenv("WAYLAND_DISPLAY", path)
+	return l
+}
+
+// A stalled registry round trip must trigger a retry instead of X11 fallback.
+func TestWaylandProbeTimeout(t *testing.T) {
+	testWaylandSocket(t)
+	t.Setenv("DISPLAY", "")
+	if _, err := New(Options{}); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("expected Wayland timeout, got %v", err)
+	}
+}
+
+func TestWaylandEmptyClipboard(t *testing.T) {
+	c, source := controlPair(t)
+	if err := source.request(wlReady, 0, wlWords(0), nil); err != nil {
+		t.Fatal(err)
+	}
+	id, formats, err := c.offer()
+	if err != nil || id != 0 || formats != nil {
+		t.Fatalf("empty offer %d %v: %v", id, formats, err)
+	}
+	var req [3]uint32
+	if err := binary.Read(source, binary.NativeEndian, &req); err != nil || req != [3]uint32{wlDisplay, 12 << 16, wlReady} {
+		t.Fatal("no sync request")
+	}
+}
+
 func TestWaylandIgnoresPrimaryAndPreservesSensitiveMarker(t *testing.T) {
 	c, source := controlPair(t)
 	for _, event := range []struct {
 		id, op uint32
 		data   []byte
 	}{
-		{wlDevice, 0, wlWords(20)}, {20, 0, wlString("text/plain")}, {wlDevice, 3, wlWords(20)},
-		{wlDevice, 0, wlWords(21)}, {21, 0, wlString("text/plain")}, {21, 0, wlString("x-kde-passwordManagerHint")}, {wlDevice, 1, wlWords(21)},
+		{wlDevice, 0, wlWords(19)}, {wlDevice, 1, wlWords(19)},
+		{wlDevice, 0, wlWords(21)}, {21, 0, wlString("text/plain")},
+		{wlDevice, 0, wlWords(20)}, {20, 0, wlString("image/png")}, {wlDevice, 3, wlWords(20)},
+		{21, 0, wlString("x-kde-passwordManagerHint")}, {wlDevice, 1, wlWords(21)},
+		{wlReady, 0, wlWords(0)},
 	} {
 		if err := source.request(event.id, event.op, event.data, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	id, formats, err := c.offer()
-	if err != nil || id != 21 || formats["x-kde-passwordmanagerhint"] != "x-kde-passwordManagerHint" {
+	if err != nil || id != 21 || len(formats) != 2 || formats["x-kde-passwordmanagerhint"] != "x-kde-passwordManagerHint" {
 		t.Fatalf("offer %d %v: %v", id, formats, err)
 	}
 }

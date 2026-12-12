@@ -32,6 +32,14 @@ func (s *xSelection) atom(name string) (x.Atom, error) {
 	return r.Atom, nil
 }
 
+func probeX11() error {
+	s, err := openSelection()
+	if err == nil {
+		s.Close()
+	}
+	return err
+}
+
 func openSelection() (*xSelection, error) {
 	c, err := xgb.NewConn()
 	if err != nil {

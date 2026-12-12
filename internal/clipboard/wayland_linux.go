@@ -91,6 +91,8 @@ func (c wlControl) event() (uint32, uint16, []byte, error) {
 	return h[0], uint16(h[1]), body, err
 }
 
+var errNoDataControl = errors.New("Wayland data-control unavailable")
+
 // Both ext-data-control and wlr-data-control have the same version 1
 // requests for the regular clipboard. Bind the manager on this display.
 func (c wlControl) bind() error {
@@ -117,8 +119,11 @@ func (c wlControl) bind() error {
 	if globals[control] == 0 {
 		control = "zwlr_data_control_manager_v1"
 	}
-	if globals[control] == 0 || globals["wl_seat"] == 0 {
-		return errors.New("Wayland data-control unavailable")
+	if globals[control] == 0 {
+		return errNoDataControl
+	}
+	if globals["wl_seat"] == 0 {
+		return errors.New("Wayland seat unavailable")
 	}
 	bind := func(name string, id uint32) error {
 		args := append(wlWords(globals[name]), wlString(name)...)
@@ -157,48 +162,36 @@ func withWayland(ctx context.Context, fn func(wlControl) error) error {
 	return fn(c)
 }
 
-func hasDataControl() bool {
-	return withWayland(context.Background(), func(wlControl) error { return nil }) == nil
-}
-
-// offer returns only the regular clipboard. Ignore primary selection
-// changes and release those objects as soon as they are announced.
+// Some compositors send no selection event for an empty clipboard.
+// The sync callback marks the end of the initial state. Keep the offers
+// separate because primary selection and clipboard events can interleave.
+// This connection closes after the read, releasing all its offers.
 func (c wlControl) offer() (uint32, map[string]string, error) {
-	var offer uint32
-	var formats map[string]string
+	if err := c.request(wlDisplay, 0, wlWords(wlReady), nil); err != nil {
+		return 0, nil, err
+	}
+	offers := make(map[uint32]map[string]string)
+	var selected uint32
 	for {
 		id, op, body, err := c.event()
 		if err != nil {
 			return 0, nil, err
 		}
-		if id == wlDevice && op == 2 {
-			return 0, nil, io.EOF
-		}
-		if len(body) < 4 {
-			continue
-		}
 		switch {
-		case id == wlDevice && op == 0:
-			offer = binary.NativeEndian.Uint32(body)
-			formats = make(map[string]string)
-		case id == offer && op == 0 && formats != nil:
-			name := wlName(body)
-			formats[strings.ToLower(name)] = name
-		case id == wlDevice && op == 1:
-			selected := binary.NativeEndian.Uint32(body)
-			if selected == 0 {
-				return 0, nil, nil
-			}
-			if selected != offer {
+		case id == wlReady:
+			if selected != 0 && offers[selected] == nil {
 				return 0, nil, errors.New("unknown Wayland offer")
 			}
-			return offer, formats, nil
-		case id == wlDevice && op == 3:
-			if primary := binary.NativeEndian.Uint32(body); primary != 0 {
-				if err := c.request(primary, 1, nil, nil); err != nil {
-					return 0, nil, err
-				}
-			}
+			return selected, offers[selected], nil
+		case id == wlDevice && op == 2:
+			return 0, nil, io.EOF
+		case id == wlDevice && op == 0 && len(body) >= 4:
+			offers[binary.NativeEndian.Uint32(body)] = make(map[string]string)
+		case id == wlDevice && op == 1 && len(body) >= 4:
+			selected = binary.NativeEndian.Uint32(body)
+		case op == 0 && offers[id] != nil:
+			name := wlName(body)
+			offers[id][strings.ToLower(name)] = name
 		}
 	}
 }

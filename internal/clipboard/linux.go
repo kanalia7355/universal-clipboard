@@ -21,18 +21,31 @@ type linuxBackend struct {
 }
 
 func New(opts Options) (Backend, error) {
+	// Fall back to X11 only when the registry confirms that the compositor
+	// lacks data-control. A temporary timeout should trigger a restart.
+	err := errNoDataControl
+	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		err = withWayland(context.Background(), func(wlControl) error { return nil })
+	}
 	var owner *xOwner
-	if hasDataControl() {
-		if err := native.Init(); err != nil {
-			return nil, err
-		}
-	} else {
-		s, err := openSelection()
+	initDisplay := native.Init
+	if errors.Is(err, errNoDataControl) {
+		owner = &xOwner{}
+		initDisplay = probeX11
+	} else if err != nil {
+		return nil, fmt.Errorf("probe Wayland data-control: %w", err)
+	}
+	// Both libraries perform a blocking handshake without a context.
+	// Bound startup so the service can retry if the display is stuck.
+	done := make(chan error, 1)
+	go func() { done <- initDisplay() }()
+	select {
+	case err := <-done:
 		if err != nil {
 			return nil, fmt.Errorf("connect to Wayland data-control or X11: %w", err)
 		}
-		s.Close()
-		owner = &xOwner{}
+	case <-time.After(3 * time.Second):
+		return nil, fmt.Errorf("connect to display: %w", context.DeadlineExceeded)
 	}
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = protocol.DefaultMaxPayloadBytes
