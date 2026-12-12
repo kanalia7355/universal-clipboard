@@ -2,50 +2,40 @@
 
 # UClip
 
-Share plain text between Linux and iPhone using the normal system clipboards. **Nothing to install on the iPhone.** Keep your regular keyboard. You can leave the Mac turned off.
+Copy plain text on an iPhone and paste it on Linux, or copy on Linux and tap **Paste** on iPhone. Use the normal system clipboards. The iPhone needs no app, custom keyboard, Mac, or Tailscale connection.
 
-- **iPhone → Linux** — Select text, tap **Copy**, then press **Ctrl+V** on Linux.
-- **Linux → iPhone** — Press **Ctrl+C**, then touch and hold in a text field and tap **Paste**.
-
-UClip runs on Linux and connects to a trusted iPhone over USB or the local network. The iPhone connection works without Tailscale. [Desktop sync](#desktop-sync) supports additional Linux and macOS computers over Tailscale or a self-hosted relay.
+UClip can also [sync Linux and macOS desktops](#desktop-sync) over Tailscale or a self-hosted relay.
 
 ## Linux and iPhone setup
 
-Tested on iOS 27.2.1 with Developer Mode enabled. Use a computer you trust. Pairing gives it access to device services beyond the clipboard. Copied text, including sensitive text, can reach your configured UClip peers.
-
-### 1. Install UClip on Linux
-
-Run these commands from the repository root in your graphical session. You need systemd user services, Go 1.22 or later, `uv`, `usbmuxd`, and either `wl-clipboard` for Wayland or `xclip` for X11.
-
-On Arch Linux or Omarchy with Wayland, install the dependencies with
+Run setup as your normal user in a graphical session with systemd user services. You'll need Go 1.22+, `uv`, `usbmuxd`, and either `wl-clipboard` for Wayland or `xclip` for X11. On Arch Linux or Omarchy with Wayland, run
 
 ```bash
 sudo pacman -S --needed go wl-clipboard uv usbmuxd
 ```
 
-Install or update the Linux daemon first.
+Connect **one unlocked iPhone by USB** using a data cable. Only pair with a computer you trust. Pairing grants access to device services beyond the clipboard, and copied text can reach your configured UClip peers.
 
 ```bash
-./scripts/install-linux.sh
-~/.local/bin/uclip status
+go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
+uclip setup --iphone --wifi
 ```
 
-### 2. Pair the iPhone once
+Go's binary directory must be on your `PATH`. It defaults to `~/go/bin` unless you set `GOBIN` or `GOPATH`. **From a checkout**, you can replace both commands with `make install SETUP_FLAGS="--iphone --wifi"`. This installs to `~/.local/bin` by default.
 
-1. Connect one unlocked iPhone to Linux with a USB data cable. Tap **Trust** when prompted.
-2. On iPhone, enable **Settings → Privacy & Security → Developer Mode**. Follow any restart and confirmation prompts, then unlock the phone. If the switch is missing, see [Troubleshooting](#troubleshooting).
-3. Run the following commands on Linux. Use `--wifi` to enable wireless pairing, or omit it for USB only.
+1. Tap **Trust** on the iPhone when prompted.
+2. If Developer Mode is off, UClip tries to reveal the switch. Enable **Settings → Privacy & Security → Developer Mode**, restart, unlock, and confirm. Press **Enter** in the terminal when the same phone is connected again.
+3. After setup finishes, unplug the phone for Wi-Fi sync. Keep both devices on the same network with Bonjour discovery available. The computer can use Ethernet.
+
+For **USB only**, omit `--wifi`. The [initial trust exchange requires USB](https://doronz88.github.io/pymobiledevice3/latest/internals/idevice-protocol-layers/), even for wireless use. Scanning a QR code can't establish that trust.
+
+Setup installs the bundled [Python helper](iphone/bridge.py) in an isolated environment and starts both user services now and at login. Follow the connection with
 
 ```bash
-./scripts/install-iphone.sh --wifi
 journalctl --user -u uclip-iphone -f
 ```
 
-For wireless use, unplug the phone after pairing. Keep both devices on the same local network with Bonjour discovery available. Linux can use Ethernet. Look for **Connected via Wi-Fi** followed by **Ready for native text copy and paste**. Press **Ctrl+C** to leave the log viewer. Both services keep running and start automatically at login.
-
-### 3. Try a fresh copy
-
-Copy a short sentence in Notes and paste it into a Linux editor. Copy a different sentence in the editor and use **Paste** in Notes. The iPhone helper syncs plain text only. Images, files, and rich items without a primary plain-text representation may be skipped.
+Once you see **Ready for native text copy and paste**, copy a sentence in Notes and paste it into a Linux editor. Try a different sentence in the other direction. Press **Ctrl+C** to leave the log viewer. Both services keep running.
 
 ## Manage iPhone sync
 
@@ -55,70 +45,69 @@ Copy a short sentence in Notes and paste it into a Linux editor. Copy a differen
 | View recent connection messages | `journalctl --user -u uclip-iphone -n 20` |
 | Pause iPhone sync | `systemctl --user stop uclip-iphone` |
 | Resume iPhone sync | `systemctl --user start uclip-iphone` |
-| Update the helper after wireless pairing | `./scripts/install-iphone.sh --reuse --wifi` |
 | Stop sync and disable it at login | `systemctl --user disable --now uclip-iphone` |
 
-Stopping the service leaves the computer trusted. To turn off Wi-Fi pairing, connect the phone by USB and run
+To update, rerun `go install` and then `uclip setup --iphone --reuse --wifi`. Omit `--wifi` for USB only. The `--reuse` option keeps the saved pairing and skips phone prompts. To enable wireless access for the first time, connect the phone by USB and omit `--reuse`.
+
+Stopping the service leaves the computer trusted. To turn off wireless access on the phone, connect it by USB and run
 
 ```bash
 ~/.local/share/uclip/iphone/venv/bin/pymobiledevice3 lockdown wifi-connections off
 ```
 
-## Troubleshooting
+### Troubleshooting
 
-- **Developer Mode is missing.** With the unlocked iPhone connected by USB, run `uvx --python 3.13 pymobiledevice3@11.75.0 amfi reveal-developer-mode`. This [reveals the switch](https://doronz88.github.io/pymobiledevice3/latest/cli/amfi/#reveal-developer-mode). Enable it on the phone, then continue pairing.
-- **Waiting for the paired iPhone.** Unlock the phone and try USB. If you installed `usbmuxd` while connected, unplug and reconnect the cable. For wireless use, check that the network allows Bonjour and connections between devices. The helper retries automatically.
-- **A copy was missed.** Wait for the ready message and copy fresh text. Reconnecting leaves both existing clipboards alone. Copies made while disconnected are not replayed.
-- **The pasteboard service is missing.** The phone needs a Developer Disk Image that provides the CoreDevice pasteboard service. The helper tries to mount a missing image and may need Internet access. An older mounted image may require updating.
-- **The helper cannot reach UClip.** Check that the Linux daemon is current and `iphone_enabled` is `true` in `~/.config/uclip/config.json` (the default). This setting controls the local API used by the helper. No iOS Shortcut is required.
+- **Waiting for the paired iPhone.** Unlock the phone and try USB. Reconnect the cable if you installed `usbmuxd` while connected. For Wi-Fi, check that the network allows Bonjour and connections between devices.
+- **A copy was missed.** Try fresh plain text. The helper skips images, files, some rich items, and anything copied while disconnected. Reconnecting leaves both existing clipboards alone.
+- **The pasteboard service is missing.** The helper tries to mount a Developer Disk Image and may need Internet access. An older mounted image may require updating.
+- **The helper cannot reach UClip.** Check `uclip status` and ensure `iphone_enabled` is `true` in `~/.config/uclip/config.json`. Rerun setup after changing the setting.
 
-## How it works
-
-```text
-iPhone system clipboard
-       ↕ CoreDevice over USB or local Wi-Fi
-uclip-iphone on Linux
-       ↕ localhost HTTP and server-sent events
-uclip on Linux ↔ Wayland or X11 clipboard
-       ↕ Tailscale or optional encrypted relay
-uclip on macOS or another Linux computer
-```
-
-The [Linux helper](iphone/bridge.py) uses [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) to receive iPhone clipboard change notifications. It sends new text to `/v1/ios/push` and listens to `/v1/ios/stream` for new desktop copies. The helper tracks iPhone clipboard revisions so its own writes do not bounce back to Linux.
+The helper uses [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) to access the CoreDevice pasteboard over USB or local Wi-Fi. It pushes phone copies to `/v1/ios/push` and receives new desktop copies from `/v1/ios/stream`. Both endpoints accept only loopback connections. The helper tracks clipboard revisions to avoid sending its own writes back to Linux.
 
 ## Desktop sync
 
-For macOS, install Go and the Xcode Command Line Tools, then run
+Install Go 1.22+ and the Xcode Command Line Tools on macOS. On Linux, use the graphical session and clipboard tools above. Desktop-only installs can skip `uv` and `usbmuxd`.
+
+On each desktop, sign in to Tailscale with the same account and run
 
 ```bash
-./scripts/install-macos.sh
-~/.local/bin/uclip status
+go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
+uclip setup
+uclip status
 ```
 
-Desktop peers use Tailscale by default. For another Linux computer, run the Linux installer there. The desktop daemon also supports experimental image and file sync with `--images` and `--files`.
+From a checkout, `make install` builds and starts the desktop service. Linux uses systemd and macOS uses a LaunchAgent. The iPhone setup already includes the desktop service.
 
 ### Optional encrypted relay
 
-```bash
-# On the relay server
-./scripts/install-relay.sh :8377
+On a separate Linux server, install the binary with `go install` as above and run `uclip setup --relay :8377` to start the relay as a user service.
 
-# Generate one shared secret for the desktop peers
-uclip keygen
+Generate a shared secret once with `uclip keygen`. On each desktop, set `mode`, `relay_url`, and `secret` in `~/.config/uclip/config.json`, then rerun setup. Use `relay` for relay-only sync or `hybrid` to keep Tailscale discovery.
 
-# On each desktop
-uclip up --mode hybrid --relay http://<relay-host>:8377 --secret <secret>
+```json
+{
+  "mode": "hybrid",
+  "relay_url": "http://your-relay-host:8377",
+  "secret": "replace-with-the-same-generated-secret-on-each-desktop"
+}
 ```
 
 ## CLI reference
 
 ```bash
-uclip up            # Run the desktop sync daemon
+uclip setup --help  # Show service setup options
+uclip up            # Run the desktop daemon in the foreground
 uclip status        # Show daemon health, peers, and sync counts
 uclip peers         # List Tailscale peers
 uclip doctor        # Check the clipboard backend and Tailscale
 uclip copy "hello"  # Write text to the local clipboard
 uclip paste         # Print the current clipboard
 uclip keygen        # Generate a 256-bit shared secret
-uclip relay         # Start a standalone encrypted relay
+uclip relay         # Run a standalone relay in the foreground
 ```
+
+Desktop sync also supports experimental image and file transfers with `uclip up --images --files`.
+
+## Development
+
+`make build` produces `dist/uclip`. Run `make test` for Go tests with race detection and `make test-iphone` for the Python helper tests. The latter uses `uv` and simulated phones.

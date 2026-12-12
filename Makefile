@@ -1,26 +1,30 @@
-.PHONY: build build-all test install-linux install-macos clean
+.PHONY: build build-all test test-iphone install clean
 
-BINARY := uclip
+BUILD_FLAGS := -trimpath -ldflags="-s -w"
 DIST := dist
+BINDIR ?= $(HOME)/.local/bin
 
 build:
-	go build -trimpath -ldflags="-s -w" -o $(DIST)/$(BINARY) ./cmd/uclip
+	go build $(BUILD_FLAGS) -o "$(DIST)/uclip" ./cmd/uclip
 
 build-all:
-	@mkdir -p $(DIST)
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(DIST)/$(BINARY)-linux-amd64 ./cmd/uclip
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(DIST)/$(BINARY)-linux-arm64 ./cmd/uclip
-	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(DIST)/$(BINARY)-darwin-arm64 ./cmd/uclip
-	GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(DIST)/$(BINARY)-darwin-amd64 ./cmd/uclip
+	@mkdir -p "$(DIST)"
+	@set -e; for os in linux darwin; do \
+		for arch in amd64 arm64; do \
+			GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build $(BUILD_FLAGS) \
+				-o "$(DIST)/uclip-$$os-$$arch" ./cmd/uclip; \
+		done; \
+	done
 
 test:
 	go test -v -race ./...
 
-install-linux:
-	./scripts/install-linux.sh
+test-iphone:
+	uv run --no-project --python 3.13 --with-requirements iphone/requirements.txt python -m unittest iphone.test_bridge
 
-install-macos:
-	./scripts/install-macos.sh
+install:
+	GOBIN="$(BINDIR)" go install $(BUILD_FLAGS) ./cmd/uclip
+	"$(BINDIR)/uclip" setup $(SETUP_FLAGS)
 
 clean:
-	rm -rf $(DIST)
+	rm -rf "$(DIST)"

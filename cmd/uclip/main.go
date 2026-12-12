@@ -35,6 +35,8 @@ func main() {
 
 	var err error
 	switch cmd {
+	case "setup":
+		err = runSetup(args)
 	case "up", "daemon", "run":
 		err = runDaemon(args)
 	case "relay":
@@ -71,6 +73,7 @@ func printUsage() {
 	fmt.Print(`uclip — Seamless Universal Clipboard across Linux, macOS, and iOS
 
 Usage:
+  uclip setup [flags]   Start sync now and at login (see uclip setup --help)
   uclip up [flags]      Start the clipboard sync daemon (Tailscale mesh / relay)
   uclip relay [flags]   Run a standalone zero-knowledge E2EE relay server
   uclip status          Show daemon health, peers, and sync stats
