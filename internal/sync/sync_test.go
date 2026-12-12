@@ -377,6 +377,9 @@ func TestIPhoneHelperRoutes(t *testing.T) {
 		{"GET", "/v1/ios/stream", "192.0.2.1:1234", "", 401},
 		{"POST", "/v1/ios/push", "192.0.2.1:1234", "text/plain", 401},
 		{"POST", "/v1/ios/push", "127.0.0.1:1234", "image/png", 415},
+		{"GET", "/v1/android/stream", "192.0.2.1:1234", "", 401},
+		{"POST", "/v1/android/push", "192.0.2.1:1234", "text/plain", 401},
+		{"POST", "/v1/android/push", "127.0.0.1:1234", "image/png", 415},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("data"))
 		req.RemoteAddr = tc.addr
@@ -387,5 +390,60 @@ func TestIPhoneHelperRoutes(t *testing.T) {
 		if w.Code != tc.want {
 			t.Errorf("%s %s: got %d, want %d", tc.method, tc.path, w.Code, tc.want)
 		}
+	}
+}
+
+func TestAndroidRoutesFollowSetting(t *testing.T) {
+	cfg := config.Default()
+	cfg.AndroidEnabled = false
+	mesh := NewMeshTransport(cfg, nil, nil, nil, nil)
+	for method, path := range map[string]string{"POST": "/v1/android/push", "GET": "/v1/android/stream"} {
+		req := httptest.NewRequest(method, path, strings.NewReader("data"))
+		req.RemoteAddr = "127.0.0.1:1234"
+		w := httptest.NewRecorder()
+		mesh.routes().ServeHTTP(w, req)
+		if w.Code != 404 {
+			t.Errorf("%s with android_enabled false: got %d, want 404", path, w.Code)
+		}
+	}
+}
+
+// An Android copy must reach the iPhone stream tagged as Android, so the
+// iPhone bridge does not mistake it for its own copy.
+func TestAndroidPushReachesIPhoneStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	cfg := config.Default()
+	logger := log.New(io.Discard, "", 0)
+	backend := newMockBackend("linux")
+	engine := NewEngine(cfg, backend, logger)
+	srv := httptest.NewServer(NewMeshTransport(cfg, engine, nil, nil, logger).routes())
+	defer srv.Close()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/ios/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	scan := bufio.NewScanner(resp.Body)
+	if !scan.Scan() || scan.Text() != ": connected" {
+		t.Fatalf("unexpected initial event %q (%v)", scan.Text(), scan.Err())
+	}
+	push, err := http.Post(srv.URL+"/v1/android/push", "text/plain;charset=utf-8", strings.NewReader("from android"))
+	if err != nil || push.StatusCode != http.StatusNoContent {
+		t.Fatalf("Android push failed: err=%v status=%v", err, push)
+	}
+	push.Body.Close()
+	for scan.Scan() && !strings.HasPrefix(scan.Text(), "data: ") {
+	}
+	if got := scan.Text(); !strings.Contains(got, `"origin":"Android (ADB)"`) || !strings.Contains(got, "from android") {
+		t.Fatalf("iPhone stream got %q (%v)", got, scan.Err())
+	}
+	if item, _ := backend.Read(ctx); item == nil || string(item.Data) != "from android" {
+		t.Fatalf("Linux clipboard not updated: %v", item)
 	}
 }

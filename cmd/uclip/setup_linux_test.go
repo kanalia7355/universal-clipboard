@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/narasaka/universal-clipboard/internal/config"
 )
 
 func setupHome(t *testing.T) string {
@@ -315,6 +317,132 @@ func TestFailedSetupKeepsLegacyUnit(t *testing.T) {
 	}
 	if !hasLegacyIPhoneUnit() {
 		t.Fatal("setup removed the previous service before enabling its replacement")
+	}
+}
+
+func TestSetupAndroidReuse(t *testing.T) {
+	t.Setenv("ANDROID_ADB_SERVER_PORT", "15041")
+	home := setupHome(t)
+	if err := os.WriteFile(filepath.Join(home, "bin", "adb"), []byte("#!/bin/sh\necho \"adb $@\" >> \"$HOME/calls\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("setup", "--android", "--reuse"); err == nil || !strings.Contains(err.Error(), "no saved pairing") {
+		t.Fatalf("want missing pairing error, got %v", err)
+	}
+	if err := installFile(androidPairingPath(), []byte(`{"serial":"R5CT0000000"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("setup", "--android", "--wifi", "--reuse"); err == nil || !strings.Contains(err.Error(), "omit --reuse") {
+		t.Fatalf("Wi-Fi was never configured: %v", err)
+	}
+	if err := runCLI("setup", "--android", "--reuse"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "config/systemd/user/uclip-android.service")); !os.IsNotExist(err) {
+		t.Fatalf("Android sync should run inside the daemon, not its own unit: %v", err)
+	}
+	unit, err := os.ReadFile(filepath.Join(home, "config/systemd/user/uclip.service"))
+	if err != nil || !strings.Contains(string(unit), unitArg("UCLIP_ADB="+filepath.Join(home, "bin", "adb"))) {
+		t.Fatalf("daemon unit lacks adb path: %s (%v)", unit, err)
+	}
+	if !strings.Contains(string(unit), unitArg("ANDROID_ADB_SERVER_PORT=15041")) {
+		t.Fatal("custom adb port lost")
+	}
+	calls, err := os.ReadFile(filepath.Join(home, "calls"))
+	if err != nil || strings.Contains(string(calls), "adb") || !strings.Contains(string(calls), "--user restart uclip.service") {
+		t.Fatalf("unexpected setup commands: %s (%v)", calls, err)
+	}
+}
+
+func TestSetupRejectsBothPhones(t *testing.T) {
+	setupHome(t)
+	if err := runCLI("setup", "--iphone", "--android"); err == nil || !strings.Contains(err.Error(), "usage") {
+		t.Fatalf("want usage error, got %v", err)
+	}
+}
+
+func TestPausePhones(t *testing.T) {
+	home := setupHome(t)
+	if err := installFile(pairingPath(), []byte("paired\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(iphoneSettingsPath(), []byte(`{"wifi":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(androidPairingPath(), []byte(`{"serial":"paired"}`)); err != nil {
+		t.Fatal(err)
+	}
+	ctl := `#!/bin/sh
+case "$2" in
+  show) echo "$LOAD_STATE" ;;
+  is-enabled) test "$PHONE_ENABLED" = yes ;;
+  is-active) exit 0 ;;
+  *) echo "$@" >> "$HOME/actions" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte(ctl), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOAD_STATE", "loaded")
+	t.Setenv("PHONE_ENABLED", "no")
+	enabled := func() (bool, bool) {
+		t.Helper()
+		cfg, err := config.Load(config.DefaultPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.IPhoneEnabled, cfg.AndroidEnabled
+	}
+
+	if err := runCLI("stop", "--android"); err != nil {
+		t.Fatal(err)
+	}
+	if phone, droid := enabled(); !phone || droid {
+		t.Fatalf("after stop --android: iphone=%v android=%v", phone, droid)
+	}
+	if err := runCLI("stop", "--iphone", "--android"); err != nil {
+		t.Fatal(err)
+	}
+	if phone, droid := enabled(); phone || droid {
+		t.Fatalf("after stop --iphone --android: iphone=%v android=%v", phone, droid)
+	}
+	if err := runCLI("start", "--iphone"); err != nil {
+		t.Fatal(err)
+	}
+	if phone, droid := enabled(); !phone || droid {
+		t.Fatalf("after start --iphone: iphone=%v android=%v", phone, droid)
+	}
+	// Stopping a phone must not start a stopped service; starting one may.
+	want := `--user try-restart uclip.service
+--user try-restart uclip.service
+--user restart uclip.service
+`
+	if got, err := os.ReadFile(filepath.Join(home, "actions")); err != nil || string(got) != want {
+		t.Fatalf("unexpected systemctl actions: %s (%v)", got, err)
+	}
+
+	// The old separate iPhone service ignores the setting, so refuse.
+	if err := installFile(legacyIPhoneUnit(), []byte("[Service]\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("stop", "--iphone"); err == nil || !strings.Contains(err.Error(), "uclip setup --iphone --reuse") {
+		t.Fatalf("want migration hint, got %v", err)
+	}
+	if phone, _ := enabled(); !phone {
+		t.Fatal("refused pause still changed the setting")
+	}
+
+	// Without a service, only the setting changes.
+	t.Setenv("PHONE_ENABLED", "no")
+	t.Setenv("LOAD_STATE", "not-found")
+	if err := runCLI("start", "--android"); err != nil {
+		t.Fatal(err)
+	}
+	if _, droid := enabled(); !droid {
+		t.Fatal("start --android without a service did not save the setting")
+	}
+	if got, _ := os.ReadFile(filepath.Join(home, "actions")); string(got) != want {
+		t.Fatalf("systemctl called without a service: %s", got)
 	}
 }
 

@@ -31,7 +31,8 @@ type Config struct {
 	SyncRemoteApple bool     `json:"sync_remote_apple"` // macOS: resolve com.apple.is-remote-clipboard (iOS Universal Clipboard)
 	PollIntervalMs  int      `json:"poll_interval_ms"`  // macOS/X11 poll cadence
 	PullOnStart     bool     `json:"pull_on_start"`
-	IPhoneEnabled   bool     `json:"iphone_enabled"` // local iPhone helper API
+	IPhoneEnabled   bool     `json:"iphone_enabled"`  // local iPhone helper API
+	AndroidEnabled  bool     `json:"android_enabled"` // Android sync over adb in the daemon
 }
 
 // DefaultPath returns ~/.config/uclip/config.json.
@@ -77,6 +78,7 @@ func Default() *Config {
 		PollIntervalMs:  250,
 		PullOnStart:     false,
 		IPhoneEnabled:   true,
+		AndroidEnabled:  true,
 	}
 }
 

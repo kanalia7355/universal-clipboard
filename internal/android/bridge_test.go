@@ -1,0 +1,166 @@
+package android
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeDaemon serves the two endpoints the bridge uses.
+type fakeDaemon struct {
+	events chan map[string]string // sent on the stream
+	pushed chan string            // received from the phone
+}
+
+func newFakeDaemon(t *testing.T) (*fakeDaemon, string) {
+	d := &fakeDaemon{events: make(chan map[string]string), pushed: make(chan string, 4)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/android/stream", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, ": connected\n\n")
+		w.(http.Flusher).Flush()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case event := <-d.events:
+				data, _ := json.Marshal(event)
+				fmt.Fprintf(w, "event: clip\ndata: %s\n\n", data)
+				w.(http.Flusher).Flush()
+			}
+		}
+	})
+	mux.HandleFunc("POST /v1/android/push", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Content-Type") != "text/plain;charset=utf-8" {
+			http.Error(w, "expected plain text", http.StatusUnsupportedMediaType)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		d.pushed <- string(body)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return d, srv.URL
+}
+
+func TestSyncBothWays(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	daemon, url := newFakeDaemon(t)
+	toPhone := make(chan string, 4)
+	fromPhone := make(chan string)
+	send := func(line string) error { toPhone <- line; return nil }
+	done := make(chan error, 1)
+	go func() { done <- syncText(ctx, send, fromPhone, url, 1024, "USB") }()
+
+	// Desktop copies reach the phone, except the phone's own and oversized ones.
+	for _, event := range []map[string]string{
+		{"origin": origin, "text": "echo of a phone copy"},
+		{"origin": "linux", "text": strings.Repeat("x", 1025)},
+		{"origin": "iPhone (CoreDevice)", "text": "héllo from the iPhone"},
+	} {
+		select {
+		case daemon.events <- event:
+		case <-ctx.Done():
+			t.Fatal("bridge did not subscribe")
+		}
+	}
+	select {
+	case line := <-toPhone:
+		want := "SET " + base64.StdEncoding.EncodeToString([]byte("héllo from the iPhone"))
+		if line != want {
+			t.Fatalf("sent %q, want %q", line, want)
+		}
+	case <-ctx.Done():
+		t.Fatal("desktop copy never reached the phone")
+	}
+
+	// Phone copies reach the daemon; malformed lines are ignored.
+	fromPhone <- "CLIP not base64!"
+	fromPhone <- "ERR write IllegalStateException"
+	fromPhone <- "ERR read IllegalStateException"
+	fromPhone <- "CLIP " + base64.StdEncoding.EncodeToString([]byte("from the phone"))
+	select {
+	case got := <-daemon.pushed:
+		if got != "from the phone" {
+			t.Fatalf("pushed %q", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("phone copy never reached the daemon")
+	}
+
+	close(fromPhone)
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "phone disconnected") {
+			t.Fatalf("want disconnect error, got %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("bridge kept running after the phone disconnected")
+	}
+	if len(toPhone) != 0 {
+		t.Fatalf("unexpected lines to phone: %q", <-toPhone)
+	}
+}
+
+func TestSyncNeedsDaemonStream(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	err := syncText(context.Background(), func(string) error { return nil }, nil, srv.URL, 1024, "USB")
+	if err == nil || !strings.Contains(err.Error(), "live clipboard stream") {
+		t.Fatalf("want stream error, got %v", err)
+	}
+}
+
+func TestHelperStartup(t *testing.T) {
+	for line, want := range map[string]string{"READY": "", "ERR NoSuchMethodException": "unavailable", "ERR SecurityException": "denied", "CLIP private": "failed"} {
+		lines := make(chan string, 3)
+		lines <- "paired"
+		lines <- "framework diagnostics"
+		lines <- line
+		close(lines)
+		err := awaitHelper(t.Context(), lines, "paired")
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private")) {
+			t.Errorf("%s: %v", line, err)
+		}
+	}
+}
+
+func TestOversizeCopyDoesNotDropStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	daemon, url := newFakeDaemon(t)
+	toPhone := make(chan string, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- syncText(ctx, func(line string) error { toPhone <- line; return nil }, nil, url, 5<<20, "USB")
+	}()
+	for _, text := range []string{strings.Repeat("x", 2<<20), "ok"} {
+		select {
+		case daemon.events <- map[string]string{"origin": "linux", "text": text}:
+		case err := <-done:
+			t.Fatalf("dropped stream: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	select {
+	case line := <-toPhone:
+		if line != "SET b2s=" {
+			t.Fatalf("unexpected message length %d", len(line))
+		}
+	case err := <-done:
+		t.Fatalf("dropped stream: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	cancel()
+	<-done
+}

@@ -43,7 +43,7 @@ func printVersion(c *cli.Command) {
 func command() *cli.Command {
 	cmd := &cli.Command{
 		Name:    "uclip",
-		Usage:   "Sync your clipboard across Linux, macOS and iPhone",
+		Usage:   "Sync your clipboard across Linux, macOS, iPhone and Android",
 		Version: usync.Version,
 		Commands: []*cli.Command{
 			{Name: "setup", Usage: "Start sync now and at login", Flags: setupFlags(), Action: runSetup},
@@ -51,10 +51,10 @@ func command() *cli.Command {
 				Flags: []cli.Flag{&cli.BoolFlag{Name: "check", Usage: "Check for a newer release without installing it"}},
 			},
 			{Name: "start", Usage: "Resume background sync without pairing again", Action: runService,
-				Flags: phoneFlags("enable iPhone sync and start the background service"),
+				Flags: phoneFlags("enable iPhone sync and start the background service", "enable Android sync and start the background service"),
 			},
 			{Name: "stop", Usage: "Stop background sync until you start it or log in again", Action: runService,
-				Flags: phoneFlags("pause only iPhone sync, also after login"),
+				Flags: phoneFlags("pause only iPhone sync, also after login", "pause only Android sync, also after login"),
 			},
 			{
 				Name: "up", Aliases: []string{"daemon", "run"}, Usage: "Run sync in the foreground (Ctrl+C to stop)", Action: runDaemon,
@@ -208,6 +208,7 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 	}()
 	// Pairings belong to the default profile and use its local HTTP listener.
 	if usePhoneBridges(c) {
+		startAndroid(ctx, cfg, logger, &phones)
 		if !c.Bool("external-iphone") {
 			startIPhone(ctx, cfg, logger, &phones)
 		}
@@ -467,7 +468,7 @@ func runDoctor(ctx context.Context, _ *cli.Command) error {
 	}
 
 	if runtime.GOOS == "linux" {
-		fmt.Println("[INFO] For iPhone sync, check journalctl --user -u uclip -u uclip-iphone -n 20.")
+		fmt.Println("[INFO] For iPhone or Android sync, check journalctl --user -u uclip -u uclip-iphone -n 20.")
 	}
 
 	disc := tailscale.NewDiscoverer()

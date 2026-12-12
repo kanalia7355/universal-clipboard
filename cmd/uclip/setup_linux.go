@@ -16,6 +16,7 @@ import (
 	"github.com/urfave/cli/v3"
 	"golang.org/x/term"
 
+	"github.com/narasaka/universal-clipboard/internal/android"
 	"github.com/narasaka/universal-clipboard/internal/clipboard"
 	"github.com/narasaka/universal-clipboard/internal/config"
 	"github.com/narasaka/universal-clipboard/internal/iphone"
@@ -24,16 +25,19 @@ import (
 func setupFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{Name: "iphone", Usage: "also set up iPhone sync (requires an unlocked iPhone via USB)"},
-		&cli.BoolFlag{Name: "wifi", Usage: "allow Wi-Fi as well as USB with --iphone"},
-		&cli.BoolFlag{Name: "reuse", Usage: "update --iphone using the saved pairing without connecting a phone"},
+		&cli.BoolFlag{Name: "android", Usage: "also set up Android sync over adb (requires a phone with USB debugging via USB)"},
+		&cli.BoolFlag{Name: "wifi", Usage: "allow Wi-Fi as well as USB with --iphone or --android"},
+		&cli.BoolFlag{Name: "reuse", Usage: "update --iphone or --android using the saved pairing without connecting a phone"},
 		&cli.StringFlag{Name: "relay", Usage: "set up only the relay at host:port (e.g. :8377)"},
 	}
 }
 
 func runSetup(ctx context.Context, c *cli.Command) error {
-	phone, wifi, reuse, relay := c.Bool("iphone"), c.Bool("wifi"), c.Bool("reuse"), c.String("relay")
-	if c.NArg() != 0 || (!phone && (wifi || reuse)) || (phone && relay != "") {
-		return fmt.Errorf("usage: uclip setup [--iphone [--wifi] [--reuse] | --relay host:port]")
+	useIPhone, useAndroid := c.Bool("iphone"), c.Bool("android")
+	wifi, reuse, relay := c.Bool("wifi"), c.Bool("reuse"), c.String("relay")
+	hasPhone := useIPhone || useAndroid
+	if c.NArg() != 0 || (useIPhone && useAndroid) || (!hasPhone && (wifi || reuse)) || (hasPhone && relay != "") {
+		return fmt.Errorf("usage: uclip setup [--iphone | --android] [--wifi] [--reuse] | uclip setup --relay host:port")
 	}
 	bin, err := os.Executable()
 	if err != nil {
@@ -75,7 +79,7 @@ WantedBy=default.target
 	if err != nil {
 		return err
 	}
-	if phone && reuse {
+	if useIPhone && reuse {
 		if _, err := savedPhone(); err != nil {
 			return err
 		}
@@ -84,6 +88,20 @@ WantedBy=default.target
 		return err
 	}
 
+	if useIPhone {
+		if err := setupIPhone(ctx, wifi, reuse); err != nil {
+			return err
+		}
+	}
+	if useAndroid {
+		if err := setupAndroid(ctx, wifi, reuse); err != nil {
+			return err
+		}
+	}
+	env := unitEnv("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME")
+	if adbBin, ok := pairedAdb(); ok {
+		env += "Environment=" + unitArg("UCLIP_ADB="+adbBin) + "\n" + unitEnv("ANDROID_SDK_HOME", "ANDROID_USER_HOME", "ADB_VENDOR_KEYS", "ANDROID_ADB_SERVER_PORT")
+	}
 	unit := `[Unit]
 Description=UClip desktop clipboard sync
 After=graphical-session.target network-online.target
@@ -94,31 +112,37 @@ ExecStart=:` + unitArg(bin) + ` up
 Restart=always
 RestartSec=2
 TimeoutStopSec=8
-` + unitEnv("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME") + `
+` + env + `
 [Install]
 WantedBy=default.target
 `
-	if phone {
-		if err := setupIPhone(ctx, wifi, reuse); err != nil {
-			return err
-		}
-	}
-	if err := installUnit("uclip", unit, phone); err != nil {
+	if err := installUnit("uclip", unit, useIPhone); err != nil {
 		return err
 	}
-	if !phone {
+	if !hasPhone {
 		setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
 		return nil
 	}
-	if !cfg.IPhoneEnabled {
+	if useIPhone && !cfg.IPhoneEnabled {
 		setupComplete("iPhone sync is still paused.", "Resume  uclip start --iphone")
 		return nil
 	}
-	message := "Keep your iPhone connected by USB to sync."
+	if useAndroid && !cfg.AndroidEnabled {
+		setupComplete("Android sync is still paused.", "Resume  uclip start --android")
+		return nil
+	}
+	message := "Keep your phone connected by USB to sync."
+	if useAndroid && reuse {
+		p, err := loadAndroidPairing()
+		if err != nil {
+			return err
+		}
+		wifi = p.Address != ""
+	}
 	if wifi {
 		message = "Keep both devices on the same network for Wi-Fi sync."
 		if !reuse {
-			message = "You can unplug your iPhone now. Keep both devices on the same network."
+			message = "You can unplug your phone now. Keep both devices on the same network."
 		}
 	}
 	setupComplete(message, "Status  uclip status", "Logs    journalctl --user -u uclip -f")
@@ -327,15 +351,22 @@ func restartUpgradedServices(bin string) error {
 
 // Update only the selected setting. Preserve other fields, including ones
 // that this version of the CLI doesn't recognize.
-func setPhoneSync(action string) error {
-	if hasLegacyIPhoneUnit() {
-		return errors.New("run uclip setup --iphone --reuse (add --wifi if you use it) to migrate the separate iPhone service first")
+func setPhoneSync(action string, useIPhone, useAndroid bool) error {
+	if useIPhone {
+		if hasLegacyIPhoneUnit() {
+			return errors.New("run uclip setup --iphone --reuse (add --wifi if you use it) to migrate the separate iPhone service first")
+		}
+		if _, err := savedPhone(); err != nil {
+			return errors.New("no paired iPhone. Run uclip setup --iphone")
+		}
+		if _, err := loadIPhoneSettings(); err != nil {
+			return errors.New("missing or invalid iPhone settings. Run uclip setup --iphone --reuse (add --wifi if needed)")
+		}
 	}
-	if _, err := savedPhone(); err != nil {
-		return errors.New("no paired iPhone. Run uclip setup --iphone")
-	}
-	if _, err := loadIPhoneSettings(); err != nil {
-		return errors.New("missing or invalid iPhone settings. Run uclip setup --iphone --reuse (add --wifi if needed)")
+	if useAndroid {
+		if _, err := loadAndroidPairing(); err != nil {
+			return errors.New("no paired Android phone. Run uclip setup --android")
+		}
 	}
 	serviceErr := checkService()
 	if serviceErr != nil && !errors.Is(serviceErr, errNoService) {
@@ -362,7 +393,17 @@ func setPhoneSync(action string) error {
 		return errors.New("expected a JSON object in config.json")
 	}
 	enable := action == "start"
-	fields["iphone_enabled"] = json.RawMessage(strconv.FormatBool(enable))
+	value := json.RawMessage(strconv.FormatBool(enable))
+	var names, flags []string
+	if useIPhone {
+		fields["iphone_enabled"] = value
+		names, flags = append(names, "iPhone"), append(flags, "--iphone")
+	}
+	if useAndroid {
+		fields["android_enabled"] = value
+		names, flags = append(names, "Android"), append(flags, "--android")
+	}
+	what := strings.Join(names, " and ") + " sync"
 	data, err = json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return err
@@ -371,7 +412,7 @@ func setPhoneSync(action string) error {
 		return err
 	}
 	if serviceErr != nil {
-		fmt.Println("Saved iPhone sync setting. Run uclip setup to start background sync.")
+		fmt.Println("Saved " + what + " setting. Run uclip setup to start background sync.")
 		return nil
 	}
 	restart := "try-restart"
@@ -382,10 +423,10 @@ func setPhoneSync(action string) error {
 		return fmt.Errorf("saved phone settings, but could not apply them: %w", err)
 	}
 	if enable {
-		fmt.Println(successTitle("iPhone sync enabled."))
+		fmt.Println(successTitle(what + " enabled."))
 	} else {
-		fmt.Println(successTitle("iPhone sync paused."))
-		fmt.Println("  It stays paused after login. Resume with uclip start --iphone.")
+		fmt.Println(successTitle(what + " paused."))
+		fmt.Println("  It stays paused after login. Resume with uclip start " + strings.Join(flags, " ") + ".")
 	}
 	return nil
 }
@@ -456,4 +497,41 @@ func legacyIPhoneWifi(unit string) (wifi, managed bool) {
 		}
 	}
 	return false, false
+}
+
+// setupAndroid pairs the phone unless reusing a saved pairing. The daemon
+// runs Android sync from then on.
+func setupAndroid(ctx context.Context, wifi, reuse bool) error {
+	if _, err := exec.LookPath(android.ADBPath()); err != nil {
+		return fmt.Errorf("install adb for Android sync (sudo pacman -S android-tools): %w", err)
+	}
+	if reuse {
+		p, err := loadAndroidPairing()
+		if err != nil {
+			return errors.New("no saved pairing: connect the phone via USB and omit --reuse")
+		}
+		if wifi && p.Address == "" {
+			return errors.New("connect the phone by USB and omit --reuse to enable Android Wi-Fi")
+		}
+		return nil
+	}
+	fmt.Println("Only allow USB debugging for a computer you trust.")
+	pairing, err := android.Pair(ctx, wifi)
+	if err != nil {
+		return err
+	}
+	return saveAndroidPairing(pairing)
+}
+
+// pairedAdb returns the absolute adb path when an Android phone is paired.
+func pairedAdb() (string, bool) {
+	if _, err := loadAndroidPairing(); err != nil {
+		return "", false
+	}
+	bin, err := exec.LookPath(android.ADBPath())
+	if err != nil {
+		return "", false
+	}
+	bin, err = filepath.Abs(bin)
+	return bin, err == nil
 }
