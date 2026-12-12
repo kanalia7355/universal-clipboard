@@ -8,10 +8,10 @@ UClip can also [sync Linux and macOS desktops](#desktop-sync) over Tailscale or 
 
 ## Linux and iPhone setup
 
-Run setup as your normal user in a graphical session with systemd user services. You'll need Go 1.22+, `uv`, `usbmuxd`, and either `wl-clipboard` for Wayland or `xclip` for X11. On Arch Linux or Omarchy with Wayland, run
+Run setup as your normal user in a graphical session with systemd user services. You'll need Go 1.26+, `usbmuxd`, and either `wl-clipboard` for Wayland or `xclip` for X11. On Arch Linux or Omarchy with Wayland, run
 
 ```bash
-sudo pacman -S --needed go wl-clipboard uv usbmuxd
+sudo pacman -S --needed go wl-clipboard usbmuxd
 ```
 
 Only pair with a computer you trust. Pairing grants access to device services beyond the clipboard, and copied text can reach your configured UClip peers.
@@ -21,7 +21,7 @@ go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
 uclip setup --iphone --wifi
 ```
 
-Run `uclip version` to check the installed release. To install a specific release, replace `@latest` with its tag, for example `@v0.0.1`.
+Run `uclip version` to check the installed release. To install a specific release, replace `@latest` with its tag, for example `@v0.3.0`.
 
 Go's binary directory must be on your `PATH`. It defaults to `~/go/bin` unless you set `GOBIN` or `GOPATH`. **From a checkout**, you can replace both commands with `make install SETUP_FLAGS="--iphone --wifi"`. This installs to `~/.local/bin` by default.
 
@@ -31,7 +31,7 @@ Go's binary directory must be on your `PATH`. It defaults to `~/go/bin` unless y
 
 For **USB only**, omit `--wifi`. The [initial trust exchange requires USB](https://doronz88.github.io/pymobiledevice3/latest/internals/idevice-protocol-layers/), even for wireless use. Scanning a QR code can't establish that trust.
 
-Setup installs the bundled [Python helper](iphone/bridge.py) in an isolated environment and starts both user services now and at login. Follow the connection with
+Setup starts two user services now and at login. Both run the same Go binary. The desktop service runs `uclip up` and the iPhone service runs `uclip iphone` with your chosen connection options. Follow the connection with
 
 ```bash
 journalctl --user -u uclip-iphone -f
@@ -53,27 +53,33 @@ Run `uclip stop` to stop background sync, including the Linux iPhone helper. Run
 | Resume iPhone sync | `systemctl --user start uclip-iphone` |
 | Disable only iPhone sync at login and stop it now | `systemctl --user disable --now uclip-iphone` |
 
-To update, rerun `go install` and then `uclip setup --iphone --reuse --wifi`. Omit `--wifi` for USB only. The `--reuse` option keeps the saved pairing and skips phone prompts. To enable wireless access for the first time, connect the phone by USB and omit `--reuse`.
+To enable wireless access for the first time, connect the phone by USB and run `uclip setup --iphone --wifi`.
 
 Stopping the service leaves the computer trusted. To turn off wireless access on the phone, connect it by USB and run
 
 ```bash
-~/.local/share/uclip/iphone/venv/bin/pymobiledevice3 lockdown wifi-connections off
+uclip iphone disable-wifi
 ```
+
+## Upgrade UClip
+
+Starting with v0.3.0, run `uclip upgrade --check` to check for a newer stable release or `uclip upgrade` to install it. UClip uses Go to build and verify the release, then replaces the executable you ran. It restarts active background services set up with that executable and keeps your settings and pairing. Restart any foreground commands yourself.
+
+**Coming from an older version?** Rerun `go install github.com/narasaka/universal-clipboard/cmd/uclip@latest` first. Then run `uclip setup --iphone --reuse --wifi` to switch from the Python helper to the Go bridge without pairing again. Omit `--wifi` for USB only. Desktop-only users can run `uclip setup`. UClip leaves the previous Python environment untouched.
 
 ### Troubleshooting
 
 - **Command not found after installing with Go.** If you use mise shims, run `mise reshim` and retry `uclip setup --iphone --wifi`.
 - **Waiting for the paired iPhone.** Unlock the phone and try USB. Reconnect the cable if you installed `usbmuxd` while connected. For Wi-Fi, check that the network allows Bonjour and connections between devices.
 - **A copy was missed.** Try fresh plain text. The helper skips images, files, some rich items, and anything copied while disconnected. Reconnecting leaves both existing clipboards alone.
-- **The pasteboard service is missing.** The helper tries to mount a Developer Disk Image and may need Internet access. An older mounted image may require updating.
+- **The pasteboard service is missing.** The helper tries to mount a Developer Disk Image. It caches verified images from [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) and may send device identifiers and a nonce to Apple for signing. An older mounted image may require updating.
 - **The helper cannot reach UClip.** Check `uclip status` and ensure `iphone_enabled` is `true` in `~/.config/uclip/config.json`. Rerun setup after changing the setting.
 
-The helper uses [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) to access the CoreDevice pasteboard over USB or local Wi-Fi. It pushes phone copies to `/v1/ios/push` and receives new desktop copies from `/v1/ios/stream`. Both endpoints accept only loopback connections. The helper tracks clipboard revisions to avoid sending its own writes back to Linux.
+The [Go bridge](internal/iphone) uses [go-ios](https://github.com/danielpaulus/go-ios) for device protocols and a userspace CoreDevice tunnel to access the pasteboard over USB or local Wi-Fi. It pushes phone copies to `/v1/ios/push` and receives new desktop copies from `/v1/ios/stream`. Both endpoints accept only loopback connections. The helper tracks clipboard revisions to avoid sending its own writes back to Linux.
 
 ## Desktop sync
 
-Install Go 1.22+ and the Xcode Command Line Tools on macOS. On Linux, use the graphical session and clipboard tools above. Desktop-only installs can skip `uv` and `usbmuxd`.
+Install Go 1.26+ and the Xcode Command Line Tools on macOS. On Linux, use the graphical session and clipboard tools above. Desktop-only installs can skip `usbmuxd`.
 
 On each desktop, sign in to Tailscale with the same account and run
 
@@ -122,4 +128,4 @@ Desktop sync also supports experimental image and file transfers with `uclip up 
 
 ## Development
 
-`make build` produces `dist/uclip`. Run `make test` for Go tests with race detection and `make test-iphone` for the Python helper tests. The latter uses `uv` and simulated phones.
+`make build` produces `dist/uclip`. Run `make test` for the full Go test suite with race detection or `make test-iphone` for just the bridge tests. Both use simulated devices and require no phone.

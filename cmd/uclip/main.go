@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -17,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/urfave/cli/v3"
+
 	"github.com/narasaka/universal-clipboard/internal/clipboard"
 	"github.com/narasaka/universal-clipboard/internal/config"
 	"github.com/narasaka/universal-clipboard/internal/protocol"
@@ -27,128 +28,108 @@ import (
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 
-	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(1)
-	}
-
-	cmd := os.Args[1]
-	args := os.Args[2:]
-
-	var err error
-	switch cmd {
-	case "setup":
-		err = runSetup(args)
-	case "start", "stop":
-		err = runService(cmd, args)
-	case "up", "daemon", "run":
-		err = runDaemon(args)
-	case "relay":
-		err = runRelay(args)
-	case "status":
-		err = runStatus(args)
-	case "peers":
-		err = runPeers(args)
-	case "copy":
-		err = runCopy(args)
-	case "paste":
-		err = runPaste(args)
-	case "keygen":
-		err = runKeygen()
-	case "doctor":
-		err = runDoctor()
-	case "version", "-v", "--version":
-		fmt.Printf("uclip %s (%s/%s)\n", usync.Version, runtime.GOOS, runtime.GOARCH)
-	case "help", "-h", "--help":
-		printUsage()
-	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n", cmd)
-		printUsage()
-		os.Exit(1)
-	}
-
-	if err != nil {
+	cli.VersionPrinter = printVersion
+	if err := command().Run(context.Background(), os.Args); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func printUsage() {
-	fmt.Print(`uclip — Seamless Universal Clipboard across Linux, macOS, and iOS
-
-Usage:
-  uclip setup [flags]   Start sync now and at login (see uclip setup --help)
-  uclip start           Resume background sync without pairing again
-  uclip stop            Stop background sync until you start it or log in again
-  uclip up [flags]      Run sync in the foreground (Ctrl+C to stop)
-  uclip relay [flags]   Run a standalone zero-knowledge E2EE relay server
-  uclip status          Show daemon health, peers, and sync stats
-  uclip peers           List discovered Tailscale peers
-  uclip copy [text]     Copy text/stdin to local clipboard (and sync)
-  uclip paste           Output current local clipboard to stdout
-  uclip keygen          Generate a random 256-bit E2EE secret
-  uclip doctor          Check the clipboard backend and Tailscale
-  uclip version         Print version information
-`)
+func printVersion(c *cli.Command) {
+	fmt.Fprintf(c.Writer, "uclip %s (%s/%s)\n", usync.Version, runtime.GOOS, runtime.GOARCH)
 }
 
-func runDaemon(args []string) error {
-	fs := flag.NewFlagSet("up", flag.ExitOnError)
-	cfgPath := fs.String("config", config.DefaultPath(), "path to config.json")
-	port := fs.Int("port", 0, "HTTP listen port (default 8377)")
-	mode := fs.String("mode", "", "sync mode: tailscale, relay, or hybrid")
-	relayURL := fs.String("relay", "", "relay server base URL (e.g. http://reyna:8377)")
-	secret := fs.String("secret", "", "shared E2EE secret (required for untrusted relays, optional on Tailscale)")
-	room := fs.String("room", "", "room name (default: default)")
-	peersFlag := fs.String("peers", "", "comma-separated static peer addresses (host:port)")
-	listen := fs.String("listen", "", "override listen address (e.g. 0.0.0.0:8377)")
-	pullOnStart := fs.Bool("pull-on-start", false, "pull latest clipboard from online peers on startup")
-	enableImages := fs.Bool("images", false, "enable image syncing (experimental; text-only by default)")
-	enableFiles := fs.Bool("files", false, "enable media/file syncing (experimental; text-only by default)")
-	if err := fs.Parse(args); err != nil {
-		return err
+func command() *cli.Command {
+	cmd := &cli.Command{
+		Name:    "uclip",
+		Usage:   "Sync your clipboard across Linux, macOS and iPhone",
+		Version: usync.Version,
+		Commands: []*cli.Command{
+			{Name: "setup", Usage: "Start sync now and at login", Flags: setupFlags(), Action: runSetup},
+			{Name: "upgrade", Usage: "Install the latest stable UClip release using Go", Action: runUpgrade,
+				Flags: []cli.Flag{&cli.BoolFlag{Name: "check", Usage: "Check for a newer release without installing it"}},
+			},
+			{Name: "start", Usage: "Resume background sync without pairing again", Action: runService},
+			{Name: "stop", Usage: "Stop background sync until you start it or log in again", Action: runService},
+			{
+				Name: "up", Aliases: []string{"daemon", "run"}, Usage: "Run sync in the foreground (Ctrl+C to stop)", Action: runDaemon,
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "config", Value: config.DefaultPath(), Usage: "path to config.json"},
+					&cli.IntFlag{Name: "port", Usage: "HTTP listen port (default 8377)", HideDefault: true},
+					&cli.StringFlag{Name: "mode", Usage: "tailscale, relay or hybrid"},
+					&cli.StringFlag{Name: "relay", Usage: "relay server base URL"},
+					&cli.StringFlag{Name: "secret", Usage: "shared E2EE secret (defaults to UCLIP_SECRET)"},
+					&cli.StringFlag{Name: "room", Usage: "room name"},
+					&cli.StringFlag{Name: "peers", Usage: "comma-separated static peers (host:port)"},
+					&cli.StringFlag{Name: "listen", Usage: "override listen address (host:port)"},
+					&cli.BoolFlag{Name: "pull-on-start", Usage: "pull latest clipboard from online peers on startup"},
+					&cli.BoolFlag{Name: "images", Usage: "enable image syncing (experimental)"},
+					&cli.BoolFlag{Name: "files", Usage: "enable file syncing (experimental)"},
+				},
+			},
+			{
+				Name: "relay", Usage: "Run a standalone encrypted relay", Action: runRelay,
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "listen", Value: fmt.Sprintf(":%d", config.DefaultPort), Usage: "address to listen on"},
+					&cli.IntFlag{Name: "max-mb", Value: 50, Usage: "maximum payload size in MiB"},
+				},
+			},
+			{
+				Name: "status", Usage: "Show daemon health, peers and sync stats", Action: runStatus,
+				Flags: []cli.Flag{
+					&cli.IntFlag{Name: "port", Value: config.DefaultPort, Usage: "local daemon port"},
+					&cli.BoolFlag{Name: "json", Usage: "output raw JSON"},
+				},
+			},
+			{Name: "peers", Usage: "List discovered Tailscale peers", Action: runPeers},
+			{Name: "copy", Usage: "Copy text or stdin to the local clipboard", ArgsUsage: "[text]", SkipFlagParsing: true, HideHelp: true, Action: runCopy},
+			{Name: "paste", Usage: "Print the local clipboard", Action: runPaste},
+			{Name: "keygen", Usage: "Generate a random 256-bit E2EE secret", Action: runKeygen},
+			{Name: "doctor", Usage: "Check the clipboard backend and Tailscale", Action: runDoctor},
+			{Name: "version", Usage: "Print version information", Action: func(_ context.Context, c *cli.Command) error {
+				printVersion(c)
+				return nil
+			}},
+		},
 	}
+	addPlatformCommands(cmd)
+	return cmd
+}
 
-	cfg, err := config.Load(*cfgPath)
+func runDaemon(ctx context.Context, c *cli.Command) error {
+	cfg, err := config.Load(c.String("config"))
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	if *port > 0 {
-		cfg.Port = *port
+	if port := c.Int("port"); port > 0 {
+		cfg.Port = port
 	}
-	if *mode != "" {
-		cfg.Mode = *mode
+	mode := c.String("mode")
+	if mode != "" {
+		cfg.Mode = mode
 	}
-	if *relayURL != "" {
-		cfg.RelayURL = *relayURL
-		if *mode == "" && cfg.Mode == "tailscale" {
+	if relay := c.String("relay"); relay != "" {
+		cfg.RelayURL = relay
+		if mode == "" && cfg.Mode == "tailscale" {
 			cfg.Mode = "hybrid"
 		}
 	}
-	if *secret != "" {
-		cfg.Secret = *secret
+	if secret := c.String("secret"); secret != "" {
+		cfg.Secret = secret
 	} else if envSecret := os.Getenv("UCLIP_SECRET"); envSecret != "" {
 		cfg.Secret = envSecret
 	}
-	if *room != "" {
-		cfg.Room = *room
+	if room := c.String("room"); room != "" {
+		cfg.Room = room
 	}
-	if *peersFlag != "" {
-		for _, p := range strings.Split(*peersFlag, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				cfg.StaticPeers = append(cfg.StaticPeers, p)
-			}
+	for _, p := range strings.Split(c.String("peers"), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			cfg.StaticPeers = append(cfg.StaticPeers, p)
 		}
 	}
-	if *pullOnStart {
-		cfg.PullOnStart = true
-	}
-	if *enableImages {
-		cfg.SyncImages = true
-	}
-	if *enableFiles {
-		cfg.SyncFiles = true
-	}
+	cfg.PullOnStart = cfg.PullOnStart || c.Bool("pull-on-start")
+	cfg.SyncImages = cfg.SyncImages || c.Bool("images")
+	cfg.SyncFiles = cfg.SyncFiles || c.Bool("files")
 
 	cipher, err := protocol.NewCipher(cfg.Secret, cfg.Room)
 	if err != nil {
@@ -171,7 +152,7 @@ func runDaemon(args []string) error {
 	logger := log.New(os.Stdout, "[uclip] ", log.LstdFlags)
 	engine := usync.NewEngine(cfg, backend, logger)
 
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
 	disc := tailscale.NewDiscoverer()
@@ -183,11 +164,11 @@ func runDaemon(args []string) error {
 	if useMesh {
 		engine.AddTransport(mesh)
 	}
-	if err := mesh.Start(ctx, *listen); err != nil {
+	if err := mesh.Start(ctx, c.String("listen")); err != nil {
 		var op *net.OpError
 		if errors.Is(err, syscall.EADDRINUSE) && errors.As(err, &op) {
 			if addr, ok := op.Addr.(*net.TCPAddr); ok {
-				return handleOccupiedPort(ctx, addr, cfg.DeviceID, fs.NFlag() > 0)
+				return handleOccupiedPort(ctx, addr, cfg.DeviceID, c.NumFlags() > 0)
 			}
 		}
 		return fmt.Errorf("start mesh server: %w", err)
@@ -256,24 +237,18 @@ func daemonMatches(ctx context.Context, address, deviceID string) bool {
 		health.Version != "" && health.DeviceID != "" && health.DeviceID == deviceID
 }
 
-func runRelay(args []string) error {
-	fs := flag.NewFlagSet("relay", flag.ExitOnError)
-	listen := fs.String("listen", fmt.Sprintf(":%d", config.DefaultPort), "address to listen on")
-	maxMB := fs.Int("max-mb", 50, "maximum payload size in MiB")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
+func runRelay(ctx context.Context, c *cli.Command) error {
+	listen, maxMB := c.String("listen"), c.Int("max-mb")
 	logger := log.New(os.Stdout, "[uclip-relay] ", log.LstdFlags)
-	srv := usync.NewRelayServer(*maxMB<<20, logger)
+	srv := usync.NewRelayServer(maxMB<<20, logger)
 
 	httpSrv := &http.Server{
-		Addr:              *listen,
+		Addr:              listen,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
 	go func() {
@@ -284,31 +259,25 @@ func runRelay(args []string) error {
 		_ = httpSrv.Shutdown(sctx)
 	}()
 
-	logger.Printf("E2EE relay server listening on %s (in-memory only, max %d MiB)", *listen, *maxMB)
+	logger.Printf("E2EE relay server listening on %s (in-memory only, max %d MiB)", listen, maxMB)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil
 }
 
-func runStatus(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	port := fs.Int("port", config.DefaultPort, "local daemon port")
-	asJSON := fs.Bool("json", false, "output raw JSON")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/v1/status", *port))
+func runStatus(_ context.Context, c *cli.Command) error {
+	port := c.Int("port")
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/v1/status", port))
 	if err != nil {
-		return fmt.Errorf("daemon not reachable on 127.0.0.1:%d (%w) — run `uclip start` for background sync or `uclip up` in the foreground", *port, err)
+		return fmt.Errorf("daemon not reachable on 127.0.0.1:%d (%w) — run `uclip start` for background sync or `uclip up` in the foreground", port, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if c.Bool("json") {
 		fmt.Println(string(body))
 		return nil
 	}
@@ -346,12 +315,12 @@ func runStatus(args []string) error {
 	return nil
 }
 
-func runPeers(args []string) error {
+func runPeers(ctx context.Context, _ *cli.Command) error {
 	disc := tailscale.NewDiscoverer()
 	if !disc.Available() {
 		return fmt.Errorf("tailscale CLI not found")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	snap, err := disc.Refresh(ctx)
 	if err != nil {
@@ -374,7 +343,8 @@ func runPeers(args []string) error {
 	return nil
 }
 
-func runCopy(args []string) error {
+func runCopy(ctx context.Context, c *cli.Command) error {
+	args := c.Args().Slice()
 	var data []byte
 	var err error
 	if len(args) > 0 && args[0] != "-" {
@@ -398,16 +368,16 @@ func runCopy(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer backend.Close()
+	// Leave the Wayland selection owner alive after this one-shot command exits.
 	item := &protocol.ClipboardItem{
 		Kind:     protocol.KindText,
 		MIMEType: "text/plain;charset=utf-8",
 		Data:     data,
 	}
-	return backend.Write(context.Background(), item)
+	return backend.Write(ctx, item)
 }
 
-func runPaste(args []string) error {
+func runPaste(ctx context.Context, _ *cli.Command) error {
 	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {
 		return err
@@ -423,7 +393,7 @@ func runPaste(args []string) error {
 		return err
 	}
 	defer backend.Close()
-	item, err := backend.Read(context.Background())
+	item, err := backend.Read(ctx)
 	if err != nil {
 		return err
 	}
@@ -434,7 +404,7 @@ func runPaste(args []string) error {
 	return err
 }
 
-func runKeygen() error {
+func runKeygen(context.Context, *cli.Command) error {
 	sec, err := protocol.GenerateSecret()
 	if err != nil {
 		return err
@@ -443,7 +413,7 @@ func runKeygen() error {
 	return nil
 }
 
-func runDoctor() error {
+func runDoctor(ctx context.Context, _ *cli.Command) error {
 	fmt.Printf("uclip doctor (%s/%s)\n\n", runtime.GOOS, runtime.GOARCH)
 
 	cfg, err := config.Load(config.DefaultPath())
@@ -475,7 +445,7 @@ func runDoctor() error {
 	if !disc.Available() {
 		fmt.Println("[INFO] Tailscale CLI not found. Desktop peers can use relay mode.")
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		snap, err := disc.Refresh(ctx)
 		if err != nil {

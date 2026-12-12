@@ -1,7 +1,7 @@
 package main
 
 import (
-	"flag"
+	"context"
 	"fmt"
 	"html"
 	"os"
@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/urfave/cli/v3"
+	"howett.net/plist"
 )
 
 const agentLabel = "dev.narasaka.uclip"
@@ -45,12 +48,11 @@ func manageService(action string) error {
 	return runCommand("launchctl", "bootstrap", domain, path)
 }
 
-func runSetup(args []string) error {
-	fs := flag.NewFlagSet("setup", flag.ExitOnError)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
+func setupFlags() []cli.Flag           { return nil }
+func addPlatformCommands(*cli.Command) {}
+
+func runSetup(_ context.Context, c *cli.Command) error {
+	if c.NArg() != 0 {
 		return fmt.Errorf("usage: uclip setup")
 	}
 	bin, err := os.Executable()
@@ -96,4 +98,33 @@ func runSetup(args []string) error {
 	}
 	setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
 	return nil
+}
+
+func restartUpgradedServices(bin string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(agentPath(home))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var agent struct{ ProgramArguments []string }
+	if _, err := plist.Unmarshal(data, &agent); err != nil {
+		return err
+	}
+	if len(agent.ProgramArguments) == 0 || !usesExecutable(agent.ProgramArguments[0], bin) {
+		return nil
+	}
+	agents, err := exec.Command("launchctl", "list").Output()
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(string(agents)), agentLabel) {
+		return nil
+	}
+	return runCommand("launchctl", "kickstart", "-k", fmt.Sprintf("gui/%d/%s", os.Getuid(), agentLabel))
 }

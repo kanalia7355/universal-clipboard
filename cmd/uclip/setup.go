@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/urfave/cli/v3"
 )
 
 func successTitle(message string) string {
@@ -28,15 +30,9 @@ func setupComplete(message string, commands ...string) {
 
 var errNoService = errors.New("no UClip background service installed")
 
-func runService(action string, args []string) error {
-	fs := flag.NewFlagSet(action, flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: uclip %s\nManage background sync installed by uclip setup. For foreground sync, press Ctrl+C.\n", action)
-	}
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
+func runService(_ context.Context, c *cli.Command) error {
+	action := c.Name
+	if c.NArg() != 0 {
 		return fmt.Errorf("usage: uclip %s", action)
 	}
 	if err := manageService(action); errors.Is(err, errNoService) {

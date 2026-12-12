@@ -46,8 +46,8 @@ func TestUpWithOccupiedPort(t *testing.T) {
 			if err := config.Save(config.DefaultPath(), cfg); err != nil {
 				t.Fatal(err)
 			}
-			for _, args := range [][]string{nil, {"--listen", addr.String()}} {
-				err := runDaemon(args)
+			for _, args := range [][]string{{"up"}, {"daemon", "--listen", addr.String()}, {"run", "--port", fmt.Sprint(addr.Port)}} {
+				err := runCLI(args...)
 				if tc.wantSuccess {
 					if err != nil {
 						t.Fatalf("up %v: %v", args, err)
