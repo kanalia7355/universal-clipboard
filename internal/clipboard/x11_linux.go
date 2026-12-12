@@ -269,14 +269,13 @@ func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
 				defer expiry.Stop()
 			}
 		case x.SelectionRequestEvent:
-			if cleared {
-				continue
-			}
 			prop := ev.Property
 			if prop == x.AtomNone {
 				prop = ev.Target
 			}
 			switch {
+			case cleared:
+				prop = x.AtomNone // Refuse requests that raced the ownership change.
 			case ev.Target == s.targets:
 				x.ChangeProperty(s.Conn, x.PropModeReplace, ev.Requestor, prop, x.AtomAtom, 32, uint32(len(targets)/4), targets)
 			case !formats[ev.Target]:

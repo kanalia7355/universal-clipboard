@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	native "golang.design/x/clipboard"
@@ -21,15 +22,17 @@ type linuxBackend struct {
 }
 
 func New(opts Options) (Backend, error) {
-	// Fall back to X11 only when the registry confirms that the compositor
-	// lacks data-control. A temporary timeout should trigger a restart.
+	// A user service may retain the previous session's WAYLAND_DISPLAY.
+	// A missing socket permits X11 fallback, but a slow registry should
+	// trigger a restart so we don't get stuck on XWayland.
 	err := errNoDataControl
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
 		err = withWayland(context.Background(), func(wlControl) error { return nil })
 	}
 	var owner *xOwner
 	initDisplay := native.Init
-	if errors.Is(err, errNoDataControl) {
+	staleSocket := errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
+	if errors.Is(err, errNoDataControl) || (staleSocket && os.Getenv("DISPLAY") != "") {
 		owner = &xOwner{}
 		initDisplay = probeX11
 	} else if err != nil {

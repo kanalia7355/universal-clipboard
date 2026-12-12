@@ -107,6 +107,21 @@ func TestNativeX11Copy(t *testing.T) {
 	if item, err := backend.(*linuxBackend).read(ctx); item != nil || !errors.Is(err, errSelectionTooLarge) {
 		t.Fatalf("oversize item should throttle polling, got item=%t, err=%v", item != nil, err)
 	}
+	for _, stale := range []string{"missing", "refused"} {
+		t.Run(stale, func(t *testing.T) {
+			socket := testWaylandSocket(t)
+			socket.SetUnlinkOnClose(stale == "missing")
+			socket.Close()
+			b, err := New(Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			if b.(*linuxBackend).x11 == nil {
+				t.Fatal("stale Wayland socket should allow X11")
+			}
+		})
+	}
 	// An XWayland session without a data-control manager must use the
 	// same INCR path as an X11-only session.
 	listener := testWaylandSocket(t)
