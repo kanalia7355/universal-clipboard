@@ -43,7 +43,7 @@ Once you see **Ready for native text copy and paste**, copy a sentence in Notes 
 
 Run `uclip stop` to stop background sync, including iPhone sync. Run `uclip start` to resume without pairing again. Both commands leave your login settings and any standalone relay unchanged. If you started `uclip up` in the foreground, press **Ctrl+C** in that terminal.
 
-To pause iPhone sync and keep desktops syncing, run `uclip stop --iphone`. Resume it with `uclip start --iphone`. The pause survives login because it sets `iphone_enabled` in `~/.config/uclip/config.json`.
+To pause iPhone sync and keep desktops syncing, run `uclip stop --iphone`. Resume it with `uclip start --iphone`, which also starts the desktop service if stopped. Stop any foreground daemon first. The pause survives login because it sets `iphone_enabled` in `~/.config/uclip/config.json`.
 
 ### Manage iPhone sync
 
@@ -115,7 +115,7 @@ Generate a shared secret once with `uclip keygen`. On each desktop, set `mode`, 
 ```bash
 uclip version       # Print the installed CLI version
 uclip setup --help  # Show service setup options
-uclip start         # Resume background sync (--iphone: resume one phone)
+uclip start         # Resume background sync (--iphone also enables iPhone sync)
 uclip stop          # Stop background sync until started again or next login
                     # (--iphone: pause one phone, also after login)
 uclip up            # Run sync in the foreground (Ctrl+C to stop)

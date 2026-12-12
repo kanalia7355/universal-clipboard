@@ -51,7 +51,7 @@ func command() *cli.Command {
 				Flags: []cli.Flag{&cli.BoolFlag{Name: "check", Usage: "Check for a newer release without installing it"}},
 			},
 			{Name: "start", Usage: "Resume background sync without pairing again", Action: runService,
-				Flags: phoneFlags("resume only iPhone sync"),
+				Flags: phoneFlags("enable iPhone sync and start the background service"),
 			},
 			{Name: "stop", Usage: "Stop background sync until you start it or log in again", Action: runService,
 				Flags: phoneFlags("pause only iPhone sync, also after login"),
@@ -99,6 +99,10 @@ func command() *cli.Command {
 	}
 	addPlatformCommands(cmd)
 	return cmd
+}
+
+func usePhoneBridges(c *cli.Command) bool {
+	return c.String("config") == config.DefaultPath() && c.String("listen") == "" && c.Int("port") == 0
 }
 
 func runDaemon(ctx context.Context, c *cli.Command) error {
@@ -203,7 +207,7 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 		}
 	}()
 	// Pairings belong to the default profile and use its local HTTP listener.
-	if c.String("config") == config.DefaultPath() && c.String("listen") == "" && c.Int("port") == 0 {
+	if usePhoneBridges(c) {
 		if !c.Bool("external-iphone") {
 			startIPhone(ctx, cfg, logger, &phones)
 		}

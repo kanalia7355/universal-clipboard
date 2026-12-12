@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/urfave/cli/v3"
 
 	"github.com/narasaka/universal-clipboard/internal/config"
 	"github.com/narasaka/universal-clipboard/internal/protocol"
@@ -57,5 +60,60 @@ func TestUpWithOccupiedPort(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPhoneControlsRejectForegroundDaemon(t *testing.T) {
+	home := setupHome(t)
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != is-active ]\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(protocol.PeerHealth{DeviceID: cfg.DeviceID, Version: "1.0"})
+	}))
+	defer server.Close()
+	cfg.Port = server.Listener.Addr().(*net.TCPAddr).Port
+	if err := config.Save(config.DefaultPath(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(iphoneSettingsPath(), []byte(`{"wifi":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"stop", "start"} {
+		if err := runCLI(action, "--iphone"); err == nil || !strings.Contains(err.Error(), "foreground") {
+			t.Fatalf("%s: %v", action, err)
+		}
+	}
+	if got, err := config.Load(config.DefaultPath()); err != nil || !got.IPhoneEnabled {
+		t.Fatalf("pause was persisted: %v", err)
+	}
+}
+
+func TestPhoneBridgeProfile(t *testing.T) {
+	setupHome(t)
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, true},
+		{[]string{"--external-iphone"}, false},
+		{[]string{"--config", "other.json"}, false},
+		{[]string{"--listen", "127.0.0.1:9000"}, false},
+		{[]string{"--port", "9000"}, false},
+	} {
+		root := command()
+		root.Command("up").Action = func(_ context.Context, c *cli.Command) error {
+			if got := usePhoneBridges(c) && !c.Bool("external-iphone"); got != tc.want {
+				t.Errorf("up %v: bridge=%v", tc.args, got)
+			}
+			return nil
+		}
+		if err := root.Run(t.Context(), append([]string{"uclip", "up"}, tc.args...)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

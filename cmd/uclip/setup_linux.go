@@ -317,10 +317,17 @@ func setPhoneSync(action string) error {
 		return serviceErr
 	}
 	path := config.DefaultPath()
-	if _, err := config.Load(path); err != nil {
+	cfg, err := config.Load(path)
+	if err != nil {
 		return err
 	}
-	path, err := filepath.EvalSymlinks(path)
+	// A foreground daemon cannot reload settings via a service restart.
+	if serviceErr != nil || exec.Command("systemctl", "--user", "is-active", "--quiet", "uclip.service").Run() != nil {
+		if daemonMatches(context.Background(), fmt.Sprintf("127.0.0.1:%d", cfg.Port), cfg.DeviceID) {
+			return errors.New("stop the foreground uclip up with Ctrl+C before changing phone sync")
+		}
+	}
+	path, err = filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
 	}
@@ -390,6 +397,7 @@ func removeIPhoneUnit(explicit bool) error {
 			return nil
 		}
 		if exec.Command("systemctl", "--user", "is-active", "--quiet", "uclip-iphone.service").Run() != nil {
+			fmt.Println("Leaving the inactive iPhone service in place. Run uclip setup --iphone --reuse (add --wifi if needed) to migrate it.")
 			return nil
 		}
 		if _, err := savedPhone(); err != nil {

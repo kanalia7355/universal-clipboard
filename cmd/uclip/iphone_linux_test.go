@@ -112,8 +112,14 @@ func TestStartIPhoneWithoutPairingDoesNothing(t *testing.T) {
 }
 
 func TestUpgradeDoesNotResumeDisabledIPhone(t *testing.T) {
+	for _, check := range []string{"is-enabled", "is-active"} {
+		t.Run(check, func(t *testing.T) { testLegacyPause(t, check) })
+	}
+}
+
+func testLegacyPause(t *testing.T, check string) {
 	home := setupHome(t)
-	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != is-enabled ]\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != "+check+" ]\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
