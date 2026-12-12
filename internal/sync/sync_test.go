@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
@@ -362,4 +363,47 @@ func TestEndToEndE2EERelayInlineAndLargeMedia(t *testing.T) {
 		item, _ := linuxClip.Read(ctx)
 		return item != nil && item.Kind == protocol.KindFile && item.Filename == "demo.mp4" && bytes.Equal(item.Data, largeMedia)
 	}, "linux receives 160KiB E2EE video file via relay")
+}
+
+func TestLiveIPhoneStreamSkipsSnapshotAndAllowsRepeatedCopy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	cfg := config.Default()
+	logger := log.New(io.Discard, "", 0)
+	engine := NewEngine(cfg, newMockBackend("linux"), logger)
+	srv := httptest.NewServer(NewMeshTransport(cfg, engine, nil, nil, logger).routes())
+	defer srv.Close()
+
+	phone := func() {
+		t.Helper()
+		item := buildItemFromRawUpload([]byte("same text"), "text/plain", "", "iPhone")
+		if ok, err := engine.HandleRemoteItem(ctx, item, false); !ok || err != nil {
+			t.Fatalf("phone copy not applied: %v", err)
+		}
+	}
+	phone()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/ios/stream?live=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	scan := bufio.NewScanner(resp.Body)
+	if !scan.Scan() || scan.Text() != ": connected" {
+		t.Fatalf("unexpected initial event %q (%v)", scan.Text(), scan.Err())
+	}
+	engine.handleLocalEvent(ctx, clipboard.ChangeEvent{Item: &protocol.ClipboardItem{
+		Kind: protocol.KindText, Data: []byte("fresh linux copy"),
+	}})
+	phone()
+	for _, want := range []string{"fresh linux copy", "same text"} {
+		for scan.Scan() && !strings.HasPrefix(scan.Text(), "data: ") {
+		}
+		if !strings.Contains(scan.Text(), want) {
+			t.Fatalf("want %q, got %q (%v)", want, scan.Text(), scan.Err())
+		}
+	}
 }

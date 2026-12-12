@@ -205,6 +205,9 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 
 	prevHash := e.lastLocalHash
 	e.lastLocalHash = item.Hash
+	// After a new local copy, copying the preceding remote text again is
+	// intentional. It can no longer be an echo of our current selection.
+	e.lastAppliedHash = ""
 	if item.ViaContinuity {
 		e.preContinuityHash = prevHash
 		e.lastWasContinuity = true

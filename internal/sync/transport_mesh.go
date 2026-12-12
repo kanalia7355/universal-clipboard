@@ -51,9 +51,9 @@ type MeshTransport struct {
 }
 
 type peerState struct {
-	status       PeerStatus
-	nextProbeAt  time.Time
-	failCount    int
+	status      PeerStatus
+	nextProbeAt time.Time
+	failCount   int
 }
 
 // NewMeshTransport constructs a Tailscale P2P mesh transport & HTTP server.
@@ -456,7 +456,7 @@ func (m *MeshTransport) routes() http.Handler {
 	mux.HandleFunc("/v1/clipboard", m.handleClipboardPush)
 	mux.HandleFunc("/v1/clipboard/latest", m.handleClipboardLatest)
 
-	// Direct iOS endpoints (SwiftUI app, Custom Keyboard Extension, Shortcuts, and mobile Safari UI)
+	// Direct iOS endpoints for the Linux iPhone helper and optional manual clients.
 	mux.HandleFunc("/v1/ios/clipboard", m.handleIOSClipboard)
 	mux.HandleFunc("/v1/ios/pull", m.handleIOSPull)
 	mux.HandleFunc("/v1/ios/push", m.handleIOSPush)
@@ -652,7 +652,7 @@ func (m *MeshTransport) handleIOSLatestJSON(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// handleIOSStream pushes real-time text clipboard updates over SSE to UClipKeyboard / UClipIOS.
+// handleIOSStream pushes text changes to the iPhone helper and legacy clients over SSE.
 func (m *MeshTransport) handleIOSStream(w http.ResponseWriter, r *http.Request) {
 	if !m.cfg.ShortcutsEnabled || !m.authorize(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -690,8 +690,14 @@ func (m *MeshTransport) handleIOSStream(w http.ResponseWriter, r *http.Request) 
 		flusher.Flush()
 	}
 
-	if latest := m.engine.Latest(); latest != nil {
-		sendItem(latest)
+	// A paired iPhone already has its own clipboard. Only send new changes
+	// to it, including after a Wi-Fi reconnect. Keyboards still get a snapshot.
+	var initial *protocol.ClipboardItem
+	if r.URL.Query().Get("live") != "1" {
+		initial = m.engine.Latest()
+	}
+	if initial != nil && initial.Kind == protocol.KindText && len(initial.Data) > 0 {
+		sendItem(initial)
 	} else {
 		_, _ = fmt.Fprintf(w, ": connected\n\n")
 		flusher.Flush()

@@ -126,7 +126,7 @@ func (b *linuxBackend) Close() error {
 func (b *linuxBackend) stopActiveCmdLocked() {
 	if b.activeCmd != nil && b.activeCmd.Process != nil {
 		_ = b.activeCmd.Process.Kill()
-		_ = b.activeCmd.Wait()
+		// The reaper started in writeWayland owns the only call to Wait.
 	}
 	b.activeCmd = nil
 }
