@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -333,6 +335,26 @@ func TestLiveIPhoneStreamSkipsSnapshotAndAllowsRepeatedCopy(t *testing.T) {
 		}
 		if !strings.Contains(scan.Text(), want) {
 			t.Fatalf("want %q, got %q (%v)", want, scan.Text(), scan.Err())
+		}
+	}
+}
+
+func TestHealthReportsPIDOnlyOnLoopback(t *testing.T) {
+	cfg := config.Default()
+	cipher, err := protocol.NewCipher("test", "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mesh := NewMeshTransport(cfg, NewEngine(cfg, newMockBackend("linux"), nil), cipher, nil, nil)
+	for addr, want := range map[string]int{"127.0.0.1:1234": os.Getpid(), "192.0.2.1:1234": 0} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
+		req.RemoteAddr = addr
+		req.Header.Set("Authorization", "Bearer "+cipher.AuthToken())
+		w := httptest.NewRecorder()
+		mesh.routes().ServeHTTP(w, req)
+		var health protocol.PeerHealth
+		if err := json.NewDecoder(w.Body).Decode(&health); err != nil || w.Code != 200 || health.PID != want {
+			t.Errorf("%s: status %d, PID %d, want %d (%v)", addr, w.Code, health.PID, want, err)
 		}
 	}
 }

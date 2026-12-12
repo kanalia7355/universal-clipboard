@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,18 +42,75 @@ func TestSetupIPhone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{
-		"uclip":        unitArg(bin) + " up",
-		"uclip-iphone": unitArg(bin) + " iphone --wifi",
-	} {
-		unit, err := os.ReadFile(filepath.Join(home, "config/systemd/user", name+".service"))
-		if err != nil || !strings.Contains(string(unit), want) || strings.Contains(string(unit), "--pair") {
-			t.Fatalf("unexpected %s unit: %s (%v)", name, unit, err)
-		}
+	unit, err := os.ReadFile(filepath.Join(home, "config/systemd/user/uclip.service"))
+	if err != nil || !strings.Contains(string(unit), unitArg(bin)+" up") {
+		t.Fatalf("unexpected uclip unit: %s (%v)", unit, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "config/systemd/user/uclip-iphone.service")); !os.IsNotExist(err) {
+		t.Fatalf("iPhone sync should run inside the daemon, not its own unit: %v", err)
+	}
+	if settings, err := os.ReadFile(iphoneSettingsPath()); err != nil || !strings.Contains(string(settings), `"wifi":true`) {
+		t.Fatalf("unexpected iPhone settings: %s (%v)", settings, err)
 	}
 	calls, err := os.ReadFile(filepath.Join(home, "calls"))
-	if err != nil || !strings.Contains(string(calls), "--user restart") {
+	if err != nil || !strings.Contains(string(calls), "--user restart uclip.service") {
 		t.Fatalf("unexpected setup commands: %s (%v)", calls, err)
+	}
+}
+
+func TestSetupRetiresIPhoneUnit(t *testing.T) {
+	home := setupHome(t)
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(home, "config/systemd/user/uclip-iphone.service")
+	if err := installFile(old, []byte("[Service]\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("setup", "--iphone", "--reuse"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old iPhone unit kept: %v", err)
+	}
+	calls, err := os.ReadFile(filepath.Join(home, "calls"))
+	if err != nil || !strings.Contains(string(calls), "disable --now --quiet uclip-iphone.service") {
+		t.Fatalf("old iPhone service not stopped: %s (%v)", calls, err)
+	}
+}
+
+// Upgrading from the separate iPhone service must keep its Wi-Fi choice,
+// whichever setup removes the old unit.
+func TestSetupKeepsOldIPhoneWifi(t *testing.T) {
+	for _, tc := range []struct {
+		name, execStart string
+		args            []string
+		want            string
+	}{
+		{"desktop setup keeps Wi-Fi", `"/home/maya/go/bin/uclip" iphone --wifi`, []string{"setup"}, `"wifi":true`},
+		{"desktop setup keeps USB only", `"/home/maya/go/bin/uclip" iphone`, []string{"setup"}, `"wifi":false`},
+		{"iPhone setup choice wins", `"/home/maya/go/bin/uclip" iphone --wifi`, []string{"setup", "--iphone", "--reuse"}, `"wifi":false`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setupHome(t)
+			if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+				t.Fatal(err)
+			}
+			old := filepath.Join(home, "config/systemd/user/uclip-iphone.service")
+			if err := installFile(old, []byte("[Service]\nExecStart=:"+tc.execStart+"\nRestart=always\n")); err != nil {
+				t.Fatal(err)
+			}
+			if err := runCLI(tc.args...); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(old); !os.IsNotExist(err) {
+				t.Fatalf("old iPhone unit kept: %v", err)
+			}
+			settings, err := os.ReadFile(iphoneSettingsPath())
+			if err != nil || !strings.Contains(string(settings), tc.want) {
+				t.Fatalf("iphone.json = %s (%v), want %s", settings, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -205,5 +263,140 @@ func TestUpgradeLeavesOtherPhoneServiceAlone(t *testing.T) {
 	want := filepath.Join(home, "bin", "systemctl") + " --user try-restart uclip.service --job-mode=ignore-dependencies\n"
 	if err != nil || string(got) != want {
 		t.Fatalf("unexpected action: %q, %v", got, err)
+	}
+}
+
+func TestPauseIPhone(t *testing.T) {
+	home := setupHome(t)
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(iphoneSettingsPath(), []byte(`{"wifi":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "config/uclip/config.json")
+	if err := os.Symlink(filepath.Join(home, "settings.json"), path); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(filepath.Join(home, "settings.json"), []byte(`{"custom":"keep","device_id":"unchanged"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"stop", "start"} {
+		if err := runCLI(action, "--iphone"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Readlink(path); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(got), `"custom": "keep"`) || !strings.Contains(string(got), `"device_id": "unchanged"`) || !strings.Contains(string(got), `"iphone_enabled": `+strconv.FormatBool(action == "start")) {
+			t.Fatalf("unexpected config after %s: %s (%v)", action, got, err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(home, "calls"))
+	if err != nil || !strings.Contains(string(got), "--user try-restart uclip.service") || !strings.Contains(string(got), "--user restart uclip.service") {
+		t.Fatalf("unexpected calls: %s (%v)", got, err)
+	}
+}
+
+func TestFailedSetupKeepsLegacyUnit(t *testing.T) {
+	home := setupHome(t)
+	if err := installFile(legacyIPhoneUnit(), []byte("[Service]\nExecStart=:\"/bin/uclip\" iphone --wifi\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != enable ]\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installUnit("uclip", "[Service]\n", false); err == nil {
+		t.Fatal("wanted enable failure")
+	}
+	if !hasLegacyIPhoneUnit() {
+		t.Fatal("setup removed the previous service before enabling its replacement")
+	}
+}
+
+func TestIPhoneControlsRequireSetup(t *testing.T) {
+	home := setupHome(t)
+	for _, paired := range []bool{false, true} {
+		if paired {
+			if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, action := range []string{"start", "stop"} {
+			if err := runCLI(action, "--iphone"); err == nil || !strings.Contains(err.Error(), "uclip setup --iphone") {
+				t.Fatalf("missing setup hint: %v", err)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "calls")); !os.IsNotExist(err) {
+		t.Fatal("unpaired start changed service state")
+	}
+}
+
+func TestMigrateWhilePaused(t *testing.T) {
+	home := setupHome(t)
+	path := filepath.Join(home, "config/uclip/config.json")
+	if err := installFile(path, []byte(`{"iphone_enabled":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(legacyIPhoneUnit()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "missing"), legacyIPhoneUnit()); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("setup", "--iphone", "--reuse", "--wifi"); err != nil {
+		t.Fatal(err)
+	}
+	if hasLegacyIPhoneUnit() {
+		t.Fatal("dangling unit blocks migration")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != `{"iphone_enabled":false}` {
+		t.Fatalf("lost pause: %s (%v)", got, err)
+	}
+	if err := runCLI("start", "--iphone"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetupRetiresLinkedIPhoneUnit(t *testing.T) {
+	home := setupHome(t)
+	target := filepath.Join(home, "external.service")
+	if err := installFile(target, []byte("[Service]\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(legacyIPhoneUnit()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, legacyIPhoneUnit()); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+echo "$@" >> "$HOME/calls"
+if [ "$2" = disable ]; then
+  /bin/rm "$XDG_CONFIG_HOME/systemd/user/uclip-iphone.service"
+fi
+`
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("setup", "--iphone", "--reuse"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatal(err)
+	}
+	if calls, err := os.ReadFile(filepath.Join(home, "calls")); err != nil || !strings.HasSuffix(string(calls), "--user daemon-reload\n--user restart uclip.service\n") {
+		t.Fatalf("replacement service not started: %s (%v)", calls, err)
 	}
 }

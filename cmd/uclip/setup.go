@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 
 	"github.com/urfave/cli/v3"
 )
@@ -30,10 +31,25 @@ func setupComplete(message string, commands ...string) {
 
 var errNoService = errors.New("no UClip background service installed")
 
+func phoneFlags(iphoneUsage string) []cli.Flag {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	return []cli.Flag{
+		&cli.BoolFlag{Name: "iphone", Usage: iphoneUsage},
+	}
+}
+
 func runService(_ context.Context, c *cli.Command) error {
 	action := c.Name
 	if c.NArg() != 0 {
-		return fmt.Errorf("usage: uclip %s", action)
+		if runtime.GOOS != "linux" {
+			return fmt.Errorf("usage: uclip %s", action)
+		}
+		return fmt.Errorf("usage: uclip %s [--iphone]", action)
+	}
+	if c.Bool("iphone") {
+		return setPhoneSync(action)
 	}
 	if err := manageService(action); errors.Is(err, errNoService) {
 		if action == "stop" {

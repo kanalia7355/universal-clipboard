@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -49,8 +50,12 @@ func command() *cli.Command {
 			{Name: "upgrade", Usage: "Install the latest stable UClip release using Go", Action: runUpgrade,
 				Flags: []cli.Flag{&cli.BoolFlag{Name: "check", Usage: "Check for a newer release without installing it"}},
 			},
-			{Name: "start", Usage: "Resume background sync without pairing again", Action: runService},
-			{Name: "stop", Usage: "Stop background sync until you start it or log in again", Action: runService},
+			{Name: "start", Usage: "Resume background sync without pairing again", Action: runService,
+				Flags: phoneFlags("enable iPhone sync and start the background service"),
+			},
+			{Name: "stop", Usage: "Stop background sync until you start it or log in again", Action: runService,
+				Flags: phoneFlags("pause only iPhone sync, also after login"),
+			},
 			{
 				Name: "up", Aliases: []string{"daemon", "run"}, Usage: "Run sync in the foreground (Ctrl+C to stop)", Action: runDaemon,
 				Flags: []cli.Flag{
@@ -94,6 +99,10 @@ func command() *cli.Command {
 	}
 	addPlatformCommands(cmd)
 	return cmd
+}
+
+func usePhoneBridges(c *cli.Command) bool {
+	return c.String("config") == config.DefaultPath() && c.String("listen") == "" && c.Int("port") == 0
 }
 
 func runDaemon(ctx context.Context, c *cli.Command) error {
@@ -185,6 +194,25 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 		rt.Start(ctx)
 	}
 
+	// Phone bridges run inside this service and stop with it.
+	var phones sync.WaitGroup
+	defer func() {
+		cancel()
+		done := make(chan struct{})
+		go func() { phones.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			logger.Print("timed out stopping phone sync")
+		}
+	}()
+	// Pairings belong to the default profile and use its local HTTP listener.
+	if usePhoneBridges(c) {
+		if !c.Bool("external-iphone") {
+			startIPhone(ctx, cfg, logger, &phones)
+		}
+	}
+
 	logger.Printf("uclip %s started on %s (%s) mode=%s encrypted=%v",
 		usync.Version, cfg.DeviceName, runtime.GOOS, cfg.Mode, cipher != nil)
 
@@ -201,7 +229,7 @@ func handleOccupiedPort(ctx context.Context, addr *net.TCPAddr, deviceID string,
 	if len(target.IP) == 0 || target.IP.IsUnspecified() {
 		target.IP = net.IPv4(127, 0, 0, 1)
 	}
-	if !target.IP.IsLoopback() || !daemonMatches(ctx, target.String(), deviceID) {
+	if !target.IP.IsLoopback() || deviceID == "" || daemonHealth(ctx, target.String()).DeviceID != deviceID {
 		return fmt.Errorf("port %d is already in use. Stop the service using it or choose another port with --port", addr.Port)
 	}
 
@@ -217,24 +245,25 @@ func handleOccupiedPort(ctx context.Context, addr *net.TCPAddr, deviceID string,
 	return nil
 }
 
-func daemonMatches(ctx context.Context, address, deviceID string) bool {
+func daemonHealth(ctx context.Context, address string) protocol.PeerHealth {
 	client := http.Client{
 		Timeout:       time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/v1/health", nil)
 	if err != nil {
-		return false
+		return protocol.PeerHealth{}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return protocol.PeerHealth{}
 	}
 	defer resp.Body.Close()
 	var health protocol.PeerHealth
-	return resp.StatusCode == http.StatusOK &&
-		json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&health) == nil &&
-		health.Version != "" && health.DeviceID != "" && health.DeviceID == deviceID
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&health) != nil || health.Version == "" {
+		return protocol.PeerHealth{}
+	}
+	return health
 }
 
 func runRelay(ctx context.Context, c *cli.Command) error {
@@ -438,7 +467,7 @@ func runDoctor(ctx context.Context, _ *cli.Command) error {
 	}
 
 	if runtime.GOOS == "linux" {
-		fmt.Println("[INFO] For native iPhone sync over USB or local Wi-Fi, check journalctl --user -u uclip-iphone -n 20.")
+		fmt.Println("[INFO] For iPhone sync, check journalctl --user -u uclip -u uclip-iphone -n 20.")
 	}
 
 	disc := tailscale.NewDiscoverer()

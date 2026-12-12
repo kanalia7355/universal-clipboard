@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -463,6 +464,9 @@ func (m *MeshTransport) handleHealth(w http.ResponseWriter, r *http.Request) {
 		DeviceName: m.cfg.DeviceName,
 		OS:         runtime.GOOS,
 		Version:    Version,
+	}
+	if isLoopback(r) {
+		h.PID = os.Getpid()
 	}
 	if latest := m.engine.Latest(); latest != nil {
 		h.LatestID = latest.ID

@@ -31,31 +31,32 @@ Go's binary directory must be on your `PATH`. It defaults to `~/go/bin` unless y
 
 For **USB only**, omit `--wifi`. The [initial trust exchange requires USB](https://doronz88.github.io/pymobiledevice3/latest/internals/idevice-protocol-layers/), even for wireless use. Scanning a QR code can't establish that trust.
 
-Setup starts two user services now and at login. Both run the same Go binary. The desktop service runs `uclip up` and the iPhone service runs `uclip iphone` with your chosen connection options. Follow the connection with
+Setup starts the `uclip` user service now and at login. It runs `uclip up`, which syncs the desktop clipboard and runs iPhone sync with your chosen connection options. Follow the connection with
 
 ```bash
-journalctl --user -u uclip-iphone -f
+journalctl --user -u uclip -f
 ```
 
-Once you see **Ready for native text copy and paste**, copy a sentence in Notes and paste it into a Linux editor. Try a different sentence in the other direction. Press **Ctrl+C** to leave the log viewer. Both services keep running.
+Once you see **Ready for native text copy and paste**, copy a sentence in Notes and paste it into a Linux editor. Try a different sentence in the other direction. Press **Ctrl+C** to leave the log viewer. Sync keeps running.
 
 ## Start and stop sync
 
-Run `uclip stop` to stop background sync, including the Linux iPhone helper. Run `uclip start` to resume without pairing again. Both commands leave your login settings and any standalone relay unchanged. If you started `uclip up` in the foreground, press **Ctrl+C** in that terminal.
+Run `uclip stop` to stop background sync, including iPhone sync. Run `uclip start` to resume without pairing again. Both commands leave your login settings and any standalone relay unchanged. If you started `uclip up` in the foreground, press **Ctrl+C** in that terminal.
+
+To pause iPhone sync and keep desktops syncing, run `uclip stop --iphone`. Resume it with `uclip start --iphone`, which also starts the desktop service if stopped. Stop any foreground daemon first. The pause survives login because it sets `iphone_enabled` in `~/.config/uclip/config.json`.
 
 ### Manage iPhone sync
 
 | Task | Run on Linux |
 | --- | --- |
-| Check both services | `systemctl --user status uclip uclip-iphone` |
-| View recent connection messages | `journalctl --user -u uclip-iphone -n 20` |
-| Pause iPhone sync | `systemctl --user stop uclip-iphone` |
-| Resume iPhone sync | `systemctl --user start uclip-iphone` |
-| Disable only iPhone sync at login and stop it now | `systemctl --user disable --now uclip-iphone` |
+| Check the service | `systemctl --user status uclip` |
+| View recent connection messages | `journalctl --user -u uclip -n 20` |
+| Pause iPhone sync | `uclip stop --iphone` |
+| Resume iPhone sync | `uclip start --iphone` |
 
 To enable wireless access for the first time, connect the phone by USB and run `uclip setup --iphone --wifi`.
 
-Stopping the service leaves the computer trusted. To turn off wireless access on the phone, connect it by USB and run
+Stopping sync leaves the computer trusted. To turn off wireless access on the phone, connect it by USB and run
 
 ```bash
 uclip iphone disable-wifi
@@ -67,13 +68,17 @@ Starting with v0.3.0, run `uclip upgrade --check` to check for a newer stable re
 
 **Coming from an older version?** Rerun `go install github.com/narasaka/universal-clipboard/cmd/uclip@latest` first. Then run `uclip setup --iphone --reuse --wifi` to switch from the Python helper to the Go bridge without pairing again. Omit `--wifi` for USB only. Desktop-only users can run `uclip setup`. UClip leaves the previous Python environment untouched.
 
+**Upgrading from v0.3.0?** An upgrade keeps the separate iPhone service and its current state. Run `uclip setup` to move an active, enabled service into the desktop daemon and preserve its Wi-Fi setting. A stopped or disabled service stays that way. To explicitly migrate it, run `uclip setup --iphone --reuse --wifi` (omit `--wifi` for USB only). If you paused sync in UClip, setup preserves the pause until `uclip start --iphone`.
+
+For foreground debugging, run `uclip stop`, then `uclip up --external-iphone`. In another terminal, run `uclip iphone` with `--wifi` if needed. Keep the daemon running while the bridge uses its local API. Custom `--config` paths, `--port` and `--listen` overrides skip the built-in phone bridge.
+
 ### Troubleshooting
 
 - **Command not found after installing with Go.** If you use mise shims, run `mise reshim` and retry `uclip setup --iphone --wifi`.
 - **Waiting for the paired iPhone.** Unlock the phone and try USB. Reconnect the cable if you installed `usbmuxd` while connected. For Wi-Fi, check that the network allows Bonjour and connections between devices.
 - **A copy was missed.** Try fresh plain text. The helper skips images, files, some rich items, and anything copied while disconnected. Reconnecting leaves both existing clipboards alone.
 - **The pasteboard service is missing.** The helper tries to mount a Developer Disk Image. It caches verified images from [DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) and may send device identifiers and a nonce to Apple for signing. An older mounted image may require updating.
-- **The helper cannot reach UClip.** Check `uclip status` and ensure `iphone_enabled` is `true` in `~/.config/uclip/config.json`. Rerun setup after changing the setting.
+- **The helper cannot reach UClip.** Check `uclip status` and run `uclip start --iphone` in case iPhone sync is paused.
 
 The [Go bridge](internal/iphone) uses [go-ios](https://github.com/danielpaulus/go-ios) for device protocols and a userspace CoreDevice tunnel to access the pasteboard over USB or local Wi-Fi. It pushes phone copies to `/v1/ios/push` and receives new desktop copies from `/v1/ios/stream`. Both endpoints accept only loopback connections. The helper tracks clipboard revisions to avoid sending its own writes back to Linux.
 
@@ -110,8 +115,9 @@ Generate a shared secret once with `uclip keygen`. On each desktop, set `mode`, 
 ```bash
 uclip version       # Print the installed CLI version
 uclip setup --help  # Show service setup options
-uclip start         # Resume background sync
+uclip start         # Resume background sync (--iphone also enables iPhone sync)
 uclip stop          # Stop background sync until started again or next login
+                    # (--iphone: pause one phone, also after login)
 uclip up            # Run sync in the foreground (Ctrl+C to stop)
 uclip status        # Show daemon health, peers, and sync counts
 uclip peers         # List Tailscale peers
