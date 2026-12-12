@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+
 	"time"
 
 	native "golang.design/x/clipboard"
@@ -78,28 +78,7 @@ func (b *linuxBackend) read(ctx context.Context) (*protocol.ClipboardItem, error
 	if b.x11 != nil {
 		return b.readX11(ctx)
 	}
-	if sensitive, err := native.Sensitive(ctx); err != nil || sensitive {
-		return nil, err
-	}
-	formats, err := native.Formats(ctx)
-	if err != nil {
-		return nil, err
-	}
-	offered := make(map[string]native.Format, len(formats))
-	for _, f := range formats {
-		name := strings.ToLower(f.MIME())
-		if sensitiveFormat(name) {
-			return nil, nil
-		}
-		offered[name] = f
-	}
-	return b.selected(func(mime string, limit int) ([]byte, error) {
-		f, ok := offered[mime]
-		if !ok {
-			return nil, nil
-		}
-		return native.Read(ctx, f)
-	})
+	return b.readWayland(ctx)
 }
 
 func sensitiveFormat(name string) bool {
@@ -199,34 +178,7 @@ func (b *linuxBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
 			b.poll(ctx, ch)
 			return
 		}
-		opts := []native.Option{native.FmtText}
-		if b.opts.SyncFiles {
-			opts = append(opts, native.FmtFiles)
-		}
-		if b.opts.SyncImages {
-			for _, mime := range imageTypes {
-				opts = append(opts, native.Register(mime))
-			}
-		}
-		// Treat notifications as triggers. Read checks all sensitive markers
-		// and picks one format even when the source offers several.
-		for ctx.Err() == nil {
-			watchCtx, stop := context.WithCancel(ctx)
-			for change := range native.Watch(watchCtx, opts...) {
-				if !change.Sensitive {
-					select {
-					case ch <- ChangeEvent{}:
-					default:
-					}
-				}
-			}
-			stop()
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Second):
-			}
-		}
+		watchWayland(ctx, ch)
 	}()
 	return ch, nil
 }

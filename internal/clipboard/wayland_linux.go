@@ -1,60 +1,307 @@
 package clipboard
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/narasaka/universal-clipboard/internal/protocol"
 )
 
-// A Wayland session may only support clipboard access through XWayland.
-// Inspect wl_registry before choosing the backend so the X11 fallback
-// always uses the same incremental reader, writer and poll interval.
-func hasDataControl() bool {
+// Data-control sends a list of MIME types before the selection event.
+// Watch the offers, then fetch only the chosen representation on a separate
+// connection. A hung source must never block selection changes or writes.
+type wlControl struct {
+	*net.UnixConn
+}
+
+const (
+	wlDisplay  = 1
+	wlRegistry = 2
+	wlSync     = 3
+	wlSeat     = 4
+	wlManager  = 5
+	wlDevice   = 6
+	wlReady    = 7
+)
+
+func wlWords(words ...uint32) []byte {
+	b := make([]byte, 4*len(words))
+	for i, n := range words {
+		binary.NativeEndian.PutUint32(b[i*4:], n)
+	}
+	return b
+}
+
+func wlString(s string) []byte {
+	n := len(s) + 1
+	b := make([]byte, 4+(n+3)&^3)
+	binary.NativeEndian.PutUint32(b, uint32(n))
+	copy(b[4:], s)
+	return b
+}
+
+func wlName(b []byte) string {
+	if len(b) < 4 {
+		return ""
+	}
+	n := int(binary.NativeEndian.Uint32(b))
+	if n < 1 || n > len(b)-4 || b[3+n] != 0 {
+		return ""
+	}
+	return string(b[4 : 3+n])
+}
+
+func (c wlControl) request(id, op uint32, body []byte, fd *os.File) error {
+	size := 8 + len(body)
+	if size > 0xffff {
+		return errors.New("Wayland request too large")
+	}
+	msg := append(wlWords(id, uint32(size)<<16|op), body...)
+	if fd == nil {
+		_, err := c.Write(msg)
+		return err
+	}
+	n, _, err := c.WriteMsgUnix(msg, unix.UnixRights(int(fd.Fd())), nil)
+	if err == nil && n != len(msg) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
+func (c wlControl) event() (uint32, uint16, []byte, error) {
+	var h [2]uint32
+	if err := binary.Read(c, binary.NativeEndian, &h); err != nil {
+		return 0, 0, nil, err
+	}
+	size := int(h[1]>>16) - 8
+	if size < 0 || size%4 != 0 || h[0] == wlDisplay && uint16(h[1]) == 0 {
+		return 0, 0, nil, errors.New("Wayland protocol error")
+	}
+	body := make([]byte, size)
+	_, err := io.ReadFull(c, body)
+	return h[0], uint16(h[1]), body, err
+}
+
+// Both ext-data-control and wlr-data-control have the same version 1
+// requests for the regular clipboard. Bind the manager on this display.
+func (c wlControl) bind() error {
+	if err := c.request(wlDisplay, 1, wlWords(wlRegistry), nil); err != nil {
+		return err
+	}
+	if err := c.request(wlDisplay, 0, wlWords(wlSync), nil); err != nil {
+		return err
+	}
+	globals := make(map[string]uint32)
+	for {
+		id, op, body, err := c.event()
+		if err != nil {
+			return err
+		}
+		if id == wlSync {
+			break
+		}
+		if id == wlRegistry && op == 0 && len(body) >= 12 {
+			globals[wlName(body[4:])] = binary.NativeEndian.Uint32(body)
+		}
+	}
+	control := "ext_data_control_manager_v1"
+	if globals[control] == 0 {
+		control = "zwlr_data_control_manager_v1"
+	}
+	if globals[control] == 0 || globals["wl_seat"] == 0 {
+		return errors.New("Wayland data-control unavailable")
+	}
+	bind := func(name string, id uint32) error {
+		args := append(wlWords(globals[name]), wlString(name)...)
+		return c.request(wlRegistry, 0, append(args, wlWords(1, id)...), nil)
+	}
+	if err := bind("wl_seat", wlSeat); err != nil {
+		return err
+	}
+	if err := bind(control, wlManager); err != nil {
+		return err
+	}
+	return c.request(wlManager, 1, wlWords(wlDevice, wlSeat), nil)
+}
+
+func withWayland(ctx context.Context, fn func(wlControl) error) error {
 	path := os.Getenv("WAYLAND_DISPLAY")
 	if path == "" {
-		return false
+		return os.ErrNotExist
 	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), path)
 	}
-	c, err := net.DialTimeout("unix", path, time.Second)
+	raw, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", path)
 	if err != nil {
-		return false
+		return err
 	}
-	defer c.Close()
+	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+	c := wlControl{raw.(*net.UnixConn)}
 	c.SetDeadline(time.Now().Add(time.Second))
-	// wl_display.get_registry(new_id=2), then wl_display.sync(new_id=3).
-	order := binary.NativeEndian
-	if err := binary.Write(c, order, [6]uint32{1, 12<<16 | 1, 2, 1, 12 << 16, 3}); err != nil {
-		return false
+	if err := c.bind(); err != nil {
+		return err
 	}
+	c.SetDeadline(time.Time{})
+	return fn(c)
+}
+
+func hasDataControl() bool {
+	return withWayland(context.Background(), func(wlControl) error { return nil }) == nil
+}
+
+// offer returns only the regular clipboard. Ignore primary selection
+// changes and release those objects as soon as they are announced.
+func (c wlControl) offer() (uint32, map[string]string, error) {
+	var offer uint32
+	var formats map[string]string
 	for {
-		var h [2]uint32
-		if binary.Read(c, order, &h) != nil || h[0] == 3 {
-			return false
+		id, op, body, err := c.event()
+		if err != nil {
+			return 0, nil, err
 		}
-		size := int(h[1]>>16) - 8
-		if size < 0 {
-			return false
+		if id == wlDevice && op == 2 {
+			return 0, nil, io.EOF
 		}
-		body := make([]byte, size)
-		if _, err := io.ReadFull(c, body); err != nil {
-			return false
-		}
-		if h[0] != 2 || uint16(h[1]) != 0 || len(body) < 12 {
+		if len(body) < 4 {
 			continue
 		}
-		// wl_registry.global(name, interface, version)
-		n := int(order.Uint32(body[4:]))
-		if n < 1 || n > size-8 {
+		switch {
+		case id == wlDevice && op == 0:
+			offer = binary.NativeEndian.Uint32(body)
+			formats = make(map[string]string)
+		case id == offer && op == 0 && formats != nil:
+			name := wlName(body)
+			formats[strings.ToLower(name)] = name
+		case id == wlDevice && op == 1:
+			selected := binary.NativeEndian.Uint32(body)
+			if selected == 0 {
+				return 0, nil, nil
+			}
+			if selected != offer {
+				return 0, nil, errors.New("unknown Wayland offer")
+			}
+			return offer, formats, nil
+		case id == wlDevice && op == 3:
+			if primary := binary.NativeEndian.Uint32(body); primary != 0 {
+				if err := c.request(primary, 1, nil, nil); err != nil {
+					return 0, nil, err
+				}
+			}
+		}
+	}
+}
+
+func (c wlControl) receive(ctx context.Context, id uint32, mime string, limit int) ([]byte, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	err = c.request(id, 0, wlString(mime), w)
+	w.Close()
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { r.Close() })
+	defer stop()
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if len(data) > limit {
+		return nil, errSelectionTooLarge
+	}
+	return data, err
+}
+
+func (b *linuxBackend) readWayland(ctx context.Context) (*protocol.ClipboardItem, error) {
+	var item *protocol.ClipboardItem
+	err := withWayland(ctx, func(c wlControl) error {
+		id, formats, err := c.offer()
+		if err != nil || id == 0 {
+			return err
+		}
+		for name := range formats {
+			if sensitiveFormat(name) {
+				return nil
+			}
+		}
+		item, err = b.selected(func(name string, limit int) ([]byte, error) {
+			mime, ok := formats[name]
+			if !ok {
+				return nil, nil
+			}
+			return c.receive(ctx, id, mime, limit)
+		})
+		return err
+	})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return item, err
+}
+
+// The engine seeds the initial selection separately. Use a sync barrier
+// to ignore the initial offer even if seeding timed out. An empty clipboard
+// may have no initial offer, so simply skipping the first copy loses data.
+func (c wlControl) watch(ch chan<- ChangeEvent) error {
+	if err := c.request(wlDisplay, 0, wlWords(wlReady), nil); err != nil {
+		return err
+	}
+	ready := false
+	for {
+		id, op, body, err := c.event()
+		if err != nil {
+			return err
+		}
+		if id == wlReady {
+			ready = true
 			continue
 		}
-		switch string(body[8 : 8+n-1]) {
-		case "ext_data_control_manager_v1", "zwlr_data_control_manager_v1":
-			return true
+		if id != wlDevice {
+			continue
+		}
+		if op == 2 {
+			return io.EOF
+		}
+		if (op != 1 && op != 3) || len(body) < 4 {
+			continue
+		}
+		offer := binary.NativeEndian.Uint32(body)
+		if offer == 0 {
+			continue
+		}
+		if err := c.request(offer, 1, nil, nil); err != nil {
+			return err
+		}
+		if ready && op == 1 {
+			select {
+			case ch <- ChangeEvent{}:
+			default:
+			}
+		}
+	}
+}
+
+func watchWayland(ctx context.Context, ch chan<- ChangeEvent) {
+	for ctx.Err() == nil {
+		withWayland(ctx, func(c wlControl) error { return c.watch(ch) })
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
 		}
 	}
 }
