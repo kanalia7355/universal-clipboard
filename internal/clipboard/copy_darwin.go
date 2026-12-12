@@ -2,6 +2,7 @@ package clipboard
 
 import (
 	"context"
+
 	"github.com/narasaka/universal-clipboard/internal/config"
 	"github.com/narasaka/universal-clipboard/internal/protocol"
 )
