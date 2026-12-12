@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 
 import httpx
@@ -27,6 +28,7 @@ from pymobiledevice3.remote.core_device.pasteboard_service import (
 )
 from pymobiledevice3.remote.tunnel_service import CoreDeviceTunnelProxy
 from pymobiledevice3.remote.userspace_tunnel import TunnelProvider, UserspaceRsdTunnel
+from pymobiledevice3.services.amfi import AmfiService
 from pymobiledevice3.services.mobile_image_mounter import auto_mount
 from pymobiledevice3.services.notification_proxy import NotificationProxyService
 
@@ -45,9 +47,24 @@ async def pair(wifi):
         raise SystemExit(
             "Connect one unlocked iPhone via USB and check that usbmuxd is running."
         )
+    serial = devices[0].serial
     LOG.info("Tap Trust on the iPhone if prompted.")
+    if await pair_usb(serial, wifi):
+        return
+    LOG.info(
+        "On iPhone, enable Settings > Privacy & Security > Developer Mode. "
+        "Restart, unlock and confirm the prompt."
+    )
+    if sys.stdin.isatty():
+        input("Press Enter when the same iPhone is unlocked and reconnected by USB. ")
+        if await pair_usb(serial, wifi):
+            return
+    raise SystemExit("Developer Mode is required. Enable it and rerun setup.")
+
+
+async def pair_usb(serial, wifi):
     async with await create_using_usbmux(
-        serial=devices[0].serial, pair_timeout=120
+        serial=serial, connection_type="USB", pair_timeout=120
     ) as phone:
         if (
             not phone.paired
@@ -56,14 +73,17 @@ async def pair(wifi):
         ):
             raise SystemExit("Expected a trusted iPhone.")
         if not await phone.get_developer_mode_status():
-            raise SystemExit(
-                "Enable Developer Mode in Settings > Privacy & Security, then retry."
-            )
+            try:
+                await AmfiService(phone).reveal_developer_mode_option_in_ui()
+            except (PyMobileDevice3Exception, OSError):
+                LOG.warning("Could not reveal the Developer Mode switch automatically.")
+            return False
         if wifi:
             await phone.set_enable_wifi_connections(True)
         CONFIG.mkdir(parents=True, exist_ok=True)
         DEVICE.write_text(phone.udid + "\n")
         LOG.info("Paired iPhone on iOS %s.", phone.product_version)
+        return True
 
 
 async def provider(udid, wifi):

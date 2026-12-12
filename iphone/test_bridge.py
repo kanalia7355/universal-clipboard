@@ -1,5 +1,8 @@
 import unittest
-from unittest.mock import AsyncMock
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from pymobiledevice3.remote.core_device.pasteboard_service import (
@@ -8,6 +11,7 @@ from pymobiledevice3.remote.core_device.pasteboard_service import (
     text_item,
 )
 
+from iphone import bridge
 from iphone.bridge import Bridge
 
 
@@ -74,3 +78,56 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.bridge.check_phone()
         self.client.post.assert_not_awaited()
         self.assertEqual(self.board.get.await_count, 4)
+
+
+class PairTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = self.enterContext(TemporaryDirectory())
+        self.device = Path(tmp) / "iphone.udid"
+        self.enterContext(patch.object(bridge, "CONFIG", Path(tmp)))
+        self.enterContext(patch.object(bridge, "DEVICE", self.device))
+        self.devices = self.enterContext(patch.object(bridge.usbmux, "list_devices"))
+        self.usb = SimpleNamespace(serial="one", connection_type="USB")
+        self.devices.return_value = [
+            SimpleNamespace(serial="two", connection_type="Network"),
+            self.usb,
+        ]
+        self.connect = self.enterContext(patch.object(bridge, "create_using_usbmux"))
+        self.phone = self.connect.return_value.__aenter__.return_value
+        self.phone.paired = True
+        self.phone.udid = "one"
+        self.phone.product_type = "iPhone"
+        self.phone.get_developer_mode_status.return_value = True
+
+    async def test_pair_usb_only(self):
+        await bridge.pair(False)
+        self.connect.assert_awaited_once_with(
+            serial="one", connection_type="USB", pair_timeout=120
+        )
+        self.phone.set_enable_wifi_connections.assert_not_awaited()
+        self.assertEqual(self.device.read_text(), "one\n")
+
+    async def test_reveal_and_resume_with_same_phone(self):
+        self.phone.get_developer_mode_status.side_effect = [False, True]
+        with (
+            patch.object(
+                bridge.AmfiService, "reveal_developer_mode_option_in_ui"
+            ) as reveal,
+            patch("sys.stdin.isatty", return_value=True),
+            patch("builtins.input"),
+        ):
+            await bridge.pair(True)
+        reveal.assert_awaited_once()
+        self.assertEqual(self.connect.await_count, 2)
+        self.assertEqual(self.connect.await_args.kwargs["serial"], "one")
+        self.phone.set_enable_wifi_connections.assert_awaited_once_with(True)
+        self.assertEqual(self.device.read_text(), "one\n")
+
+    async def test_ambiguous_device_does_not_replace_pairing(self):
+        self.device.write_text("saved\n")
+        for devices in [[], [self.usb, self.usb]]:
+            self.devices.return_value = devices
+            with self.assertRaisesRegex(SystemExit, "one unlocked iPhone"):
+                await bridge.pair(True)
+        self.connect.assert_not_awaited()
+        self.assertEqual(self.device.read_text(), "saved\n")
