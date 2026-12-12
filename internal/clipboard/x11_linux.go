@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jezek/xgb"
 	x "github.com/jezek/xgb/xproto"
@@ -76,7 +77,8 @@ func (s *xSelection) wait(match func(xgb.Event) bool) error {
 func (s *xSelection) receive(target x.Atom, limit int) ([]byte, error) {
 	// Use a private requestor window. Discard notifications caused by the
 	// initial property write until the owner sends SelectionNotify.
-	prop := s.clipboard
+	// An abandoned INCR stream must not overwrite a fallback format.
+	prop := target
 	x.ConvertSelection(s.Conn, s.win, s.clipboard, target, prop, x.TimeCurrentTime)
 	err := s.wait(func(e xgb.Event) bool {
 		ev, ok := e.(x.SelectionNotifyEvent)
@@ -89,6 +91,10 @@ func (s *xSelection) receive(target x.Atom, limit int) ([]byte, error) {
 	if err != nil || prop == x.AtomNone {
 		return nil, err
 	}
+	return s.readProperty(prop, limit)
+}
+
+func (s *xSelection) readProperty(prop x.Atom, limit int) ([]byte, error) {
 	var out []byte
 	for incremental := false; ; incremental = true {
 		// Deleting the property acknowledges each part and requests the next.
@@ -234,15 +240,30 @@ func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
 		xgb.Put32(targets[i:], uint32(id))
 		i += 4
 	}
-	for {
+	cleared := false
+	for !cleared || len(pending) > 0 {
 		event, err := s.WaitForEvent()
 		if err != nil {
 			continue // the requestor may have exited mid-transfer
 		}
 		switch ev := event.(type) {
-		case nil, x.SelectionClearEvent:
+		case nil:
 			return
+		case x.SelectionClearEvent:
+			// Finish INCR pastes that started while we owned the selection.
+			// A stalled requestor must not retain an old clipboard indefinitely.
+			if len(pending) == 0 {
+				return
+			}
+			if !cleared {
+				cleared = true
+				expiry := time.AfterFunc(3*time.Second, s.Close)
+				defer expiry.Stop()
+			}
 		case x.SelectionRequestEvent:
+			if cleared {
+				continue
+			}
 			prop := ev.Property
 			if prop == x.AtomNone {
 				prop = ev.Target

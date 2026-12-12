@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
 	"time"
 
 	native "golang.design/x/clipboard"
@@ -92,10 +91,6 @@ func sensitiveFormat(name string) bool {
 func (b *linuxBackend) selected(fetch func(string, int) ([]byte, error)) (*protocol.ClipboardItem, error) {
 	var skip error
 	read := func(mime string, limit int) []byte {
-		// Don't request an oversized selection again under another alias.
-		if errors.Is(skip, errSelectionTooLarge) {
-			return nil
-		}
 		data, err := fetch(mime, limit)
 		if len(data) > limit || errors.Is(err, errSelectionTooLarge) {
 			skip = errSelectionTooLarge
@@ -121,10 +116,19 @@ func (b *linuxBackend) selected(fetch func(string, int) ([]byte, error)) (*proto
 			}
 		}
 	}
+	// An oversized image or file list can still have a small text fallback.
+	previous := skip
+	skip = nil
 	for _, mime := range []string{"utf8_string", "text/plain;charset=utf-8", "text/plain", "string", "text"} {
 		if data := read(mime, b.opts.MaxBytes); len(data) > 0 {
 			return &protocol.ClipboardItem{Kind: protocol.KindText, MIMEType: "text/plain;charset=utf-8", Data: data, HTML: string(read("text/html", 1<<20))}, nil
 		}
+		if errors.Is(skip, errSelectionTooLarge) {
+			break // Avoid retrying text aliases.
+		}
+	}
+	if skip == nil {
+		skip = previous
 	}
 	return nil, skip
 }

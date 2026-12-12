@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jezek/xgb"
+	x "github.com/jezek/xgb/xproto"
 	native "golang.design/x/clipboard"
 
 	"github.com/narasaka/universal-clipboard/internal/protocol"
@@ -122,5 +124,52 @@ func TestNativeX11Copy(t *testing.T) {
 	got, err := owner.Read(ctx)
 	if err != nil || got == nil || !bytes.Equal(got.Data, data) {
 		t.Fatalf("large X11 clipboard transfer failed (%d bytes): %v", len(data), err)
+	}
+	// Pause a second paste after the INCR announcement. The client must
+	// still receive the original bytes if the clipboard changes mid-paste.
+	reader, err := openSelection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	stop := context.AfterFunc(ctx, reader.Close)
+	defer stop()
+	target, err := reader.atom("UTF8_STRING")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.ConvertSelection(reader.Conn, reader.win, reader.clipboard, target, target, x.TimeCurrentTime)
+	if err := reader.wait(func(e xgb.Event) bool {
+		ev, ok := e.(x.SelectionNotifyEvent)
+		return ok && ev.Property == target
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Write(ctx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("new")}); err != nil {
+		t.Fatal(err)
+	}
+	pasted, err := reader.readProperty(target, len(data))
+	if err != nil || !bytes.Equal(pasted, data) {
+		t.Fatalf("ownership change interrupted paste: %d bytes, %v", len(pasted), err)
+	}
+	got, err = owner.Read(ctx)
+	if err != nil || got == nil || string(got.Data) != "new" {
+		t.Fatalf("next paste missed new selection: %v", err)
+	}
+}
+
+func TestOversizedImageWithTextFallback(t *testing.T) {
+	b := linuxBackend{opts: Options{MaxBytes: 8, SyncImages: true}}
+	item, err := b.selected(func(mime string, limit int) ([]byte, error) {
+		switch mime {
+		case "image/png":
+			return nil, errSelectionTooLarge
+		case "text/plain":
+			return []byte("caption"), nil
+		}
+		return nil, nil
+	})
+	if err != nil || item == nil || string(item.Data) != "caption" {
+		t.Fatalf("missed text fallback: %v", err)
 	}
 }
