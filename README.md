@@ -106,6 +106,8 @@ uclip keygen        # Generate a 256-bit shared secret
 uclip relay         # Run a standalone relay in the foreground
 ```
 
+Setup already starts UClip. Running `uclip up` again confirms the daemon is running and leaves its settings unchanged.
+
 Desktop sync also supports experimental image and file transfers with `uclip up --images --files`.
 
 ## Development

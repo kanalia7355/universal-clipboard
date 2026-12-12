@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -178,6 +180,12 @@ func runDaemon(args []string) error {
 		engine.AddTransport(mesh)
 	}
 	if err := mesh.Start(ctx, *listen); err != nil {
+		var op *net.OpError
+		if errors.Is(err, syscall.EADDRINUSE) && errors.As(err, &op) {
+			if addr, ok := op.Addr.(*net.TCPAddr); ok {
+				return handleOccupiedPort(ctx, addr, cfg.DeviceID, fs.NFlag() > 0)
+			}
+		}
 		return fmt.Errorf("start mesh server: %w", err)
 	}
 	defer func() {
@@ -200,6 +208,48 @@ func runDaemon(args []string) error {
 	}
 	logger.Printf("shutting down cleanly")
 	return nil
+}
+
+// Only acknowledge a duplicate start when the listener is this device's daemon.
+func handleOccupiedPort(ctx context.Context, addr *net.TCPAddr, deviceID string, hasFlags bool) error {
+	target := *addr
+	if len(target.IP) == 0 || target.IP.IsUnspecified() {
+		target.IP = net.IPv4(127, 0, 0, 1)
+	}
+	if !target.IP.IsLoopback() || !daemonMatches(ctx, target.String(), deviceID) {
+		return fmt.Errorf("port %d is already in use. Stop the service using it or choose another port with --port", addr.Port)
+	}
+
+	fmt.Println(successTitle(fmt.Sprintf("UClip is already running on port %d.", addr.Port)))
+	if hasFlags {
+		fmt.Println("  The running daemon's settings are unchanged.")
+	}
+	status := "uclip status"
+	if addr.Port != config.DefaultPort {
+		status += fmt.Sprintf(" --port %d", addr.Port)
+	}
+	fmt.Println("  Check sync with", status)
+	return nil
+}
+
+func daemonMatches(ctx context.Context, address, deviceID string) bool {
+	client := http.Client{
+		Timeout:       time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/v1/health", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var health protocol.PeerHealth
+	return resp.StatusCode == http.StatusOK &&
+		json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&health) == nil &&
+		health.Version != "" && health.DeviceID != "" && health.DeviceID == deviceID
 }
 
 func runRelay(args []string) error {
