@@ -88,13 +88,10 @@ func query(ctx context.Context, c connection, service string) (string, error) {
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
 	defer stop()
 	out, err := io.ReadAll(io.LimitReader(stream, 8193))
-	if err != nil {
-		return "", err
-	}
 	if len(out) > 8192 {
 		return "", errors.New("phone response too large")
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(string(out)), err
 }
 
 func shell(ctx context.Context, c connection, command string) (string, error) {
@@ -130,10 +127,12 @@ func enableWifi(ctx context.Context, c connection) (string, error) {
 		return "", errors.New("connect the phone to Wi-Fi and rerun setup")
 	}
 	result, err := query(ctx, c, "tcpip:5555")
-	if err != nil {
-		return "", err
-	}
-	if !strings.Contains(result, "5555") {
+	// adbd restarts immediately and the USB endpoint can disappear
+	// before the stream closes. Only a complete confirmation counts.
+	if result != "restarting in TCP mode port: 5555" {
+		if err != nil {
+			return "", err
+		}
 		return "", errors.New("phone declined adb Wi-Fi mode")
 	}
 	return m[1] + ":5555", nil

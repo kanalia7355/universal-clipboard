@@ -141,6 +141,7 @@ type stream struct {
 	in            chan []byte
 	done          chan struct{}
 	tail          []byte
+	readErr       error
 	err           error // published by closing done
 }
 
@@ -182,6 +183,9 @@ func (s *stream) pump() {
 
 func (s *stream) Read(buf []byte) (int, error) {
 	for len(s.tail) == 0 {
+		if s.readErr != nil {
+			return 0, s.readErr
+		}
 		b, ok := <-s.in
 		if !ok {
 			<-s.done
@@ -190,9 +194,8 @@ func (s *stream) Read(buf []byte) (int, error) {
 			}
 			return 0, io.EOF
 		}
-		if err := s.d.send("OKAY", s.local, s.remote, nil); err != nil {
-			return 0, err
-		}
+		// Deliver bytes already received even if adbd restarts during ACK.
+		s.readErr = s.d.send("OKAY", s.local, s.remote, nil)
 		s.tail = b
 	}
 	n := copy(buf, s.tail)
@@ -205,6 +208,11 @@ func (s *stream) Write(b []byte) (int, error) {
 	for len(b) > 0 {
 		// Keep writes within Android shell pipe atomic-write limits.
 		size := min(len(b), writeChunk)
+		// An extra idle readiness notification cannot acknowledge this write.
+		select {
+		case <-s.ack:
+		default:
+		}
 		if err := s.d.send("WRTE", s.local, s.remote, b[:size]); err != nil {
 			return n, err
 		}

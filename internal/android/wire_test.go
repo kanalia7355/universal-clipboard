@@ -163,3 +163,31 @@ func TestCancelDirectQuery(t *testing.T) {
 		t.Fatal("query did not stop")
 	}
 }
+
+func TestWiFiRestartBeforeStreamClose(t *testing.T) {
+	for _, msg := range []string{"restarting in TCP mode port: 5555\n", "restarting in TCP mode port: 55", "error on port 5555"} {
+		t.Run(msg, func(t *testing.T) {
+			client, phone := wirePair(t)
+			done := make(chan error, 1)
+			go func() {
+				addr, err := enableWifi(t.Context(), client)
+				if err == nil && addr != "192.0.2.7:5555" {
+					err = errors.New("wrong address")
+				}
+				done <- err
+			}()
+			q := expectPacket(t, phone, "OPEN")
+			phone.send("OKAY", 9, q.a, nil)
+			phone.send("WRTE", 9, q.a, []byte("inet 192.0.2.7/24\nUCLIP_OK\n"))
+			expectPacket(t, phone, "OKAY")
+			phone.send("CLSE", 9, q.a, nil)
+			q = expectPacket(t, phone, "OPEN")
+			phone.send("OKAY", 10, q.a, nil)
+			phone.send("WRTE", 10, q.a, []byte(msg))
+			phone.Close()
+			if err := <-done; (err == nil) != (msg == "restarting in TCP mode port: 5555\n") {
+				t.Fatalf("unexpected result: %v", err)
+			}
+		})
+	}
+}

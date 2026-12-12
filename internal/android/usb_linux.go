@@ -80,6 +80,7 @@ func usbDevices(root string) []device {
 type usbConn struct {
 	*usbInterface
 	file *os.File
+	bulk func(uint32, []byte) (int, error)
 	done chan struct{}
 	once sync.Once
 }
@@ -97,7 +98,9 @@ func (u *usbInterface) open() (*usbConn, error) {
 		}
 		return nil, err
 	}
-	return &usbConn{usbInterface: u, file: f, done: make(chan struct{})}, nil
+	c := &usbConn{usbInterface: u, file: f, done: make(chan struct{})}
+	c.bulk = c.transfer
+	return c, nil
 }
 
 func (c *usbConn) Close() error {
@@ -110,7 +113,7 @@ type bulkTransfer struct {
 	data                      *byte
 }
 
-func (c *usbConn) bulk(endpoint uint32, data []byte) (int, error) {
+func (c *usbConn) transfer(endpoint uint32, data []byte) (int, error) {
 	// USBDEVFS_BULK = _IOWR('U',2,struct usbdevfs_bulktransfer).
 	const request = 0xc0005502 | unsafe.Sizeof(bulkTransfer{})<<16
 	// Stay within the daemon's three-second cancellation budget, but
@@ -136,7 +139,12 @@ func (c *usbConn) bulk(endpoint uint32, data []byte) (int, error) {
 	return int(n), nil
 }
 
+// Keep individual usbfs operations within 16 KiB, a multiple of the
+// bulk endpoint packet size. The ADB frame can span several operations.
+const maxBulk = 16 << 10
+
 func (c *usbConn) Read(b []byte) (int, error) {
+	b = b[:min(len(b), maxBulk)]
 	for {
 		select {
 		case <-c.done:
@@ -154,12 +162,23 @@ func (c *usbConn) Read(b []byte) (int, error) {
 }
 
 func (c *usbConn) Write(b []byte) (int, error) {
-	n, err := c.bulk(c.out, b)
-	if err == nil && n != len(b) {
-		err = io.ErrShortWrite
+	total := 0
+	for len(b) > 0 {
+		chunk := b[:min(len(b), maxBulk)]
+		n, err := c.bulk(c.out, chunk)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if n != len(chunk) {
+			return total, io.ErrShortWrite
+		}
+		b = b[n:]
 	}
-	if err == nil && n > 0 && n%c.packetSize == 0 {
-		_, err = c.bulk(c.out, nil)
+	// A zero-length packet ends the complete transfer, never an inner chunk.
+	if total > 0 && total%c.packetSize == 0 {
+		_, err := c.bulk(c.out, nil)
+		return total, err
 	}
-	return n, err
+	return total, nil
 }
