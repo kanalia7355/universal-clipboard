@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 )
 
 const maxPacket = 64 << 10
@@ -81,12 +82,30 @@ func (d *direct) receive() (packet, error) {
 	return packet{string(hdr[:4]), le.Uint32(hdr[4:]), le.Uint32(hdr[8:]), data}, nil
 }
 
+// A previous USB session may have closed while adbd was still sending.
+// Never route a leftover stream packet into a new session.
+func (d *direct) greeting() (packet, error) {
+	for range 16 {
+		p, err := d.receive()
+		if err != nil {
+			return packet{}, err
+		}
+		switch p.command {
+		case "WRTE", "OKAY", "CLSE":
+			continue
+		default:
+			return p, nil
+		}
+	}
+	return packet{}, errors.New("too many stale adb packets")
+}
+
 // Negotiate the original checksummed protocol without delayed ACKs.
 func (d *direct) handshake(pair bool) error {
 	if err := d.send("CNXN", 0x01000000, maxPacket, []byte("host::\x00")); err != nil {
 		return err
 	}
-	p, err := d.receive()
+	p, err := d.greeting()
 	if err != nil {
 		return err
 	}
@@ -142,6 +161,7 @@ type stream struct {
 	done          chan struct{}
 	tail          []byte
 	readErr       error
+	closeOnce     sync.Once
 	err           error // published by closing done
 }
 
@@ -228,12 +248,19 @@ func (s *stream) Write(b []byte) (int, error) {
 }
 
 func (s *stream) Close() error {
-	// A fully drained query leaves the transport reusable. An interrupted
-	// stream invalidates the connection and must unblock both directions.
+	// A fully drained query leaves the transport reusable.
 	select {
 	case <-s.done:
 		return s.err
 	default:
-		return s.d.Close()
 	}
+	// USB stays connected after closing the host descriptor. Tell adbd to
+	// stop the helper, but never wait indefinitely on a blocked writer.
+	s.closeOnce.Do(func() {
+		force := time.AfterFunc(250*time.Millisecond, func() { s.d.Close() })
+		_ = s.d.send("CLSE", s.local, s.remote, nil)
+		force.Stop()
+		s.d.Close()
+	})
+	return nil
 }

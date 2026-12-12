@@ -2,6 +2,7 @@ package android
 
 import (
 	"bytes"
+	"golang.org/x/sys/unix"
 	"io"
 	"os"
 	"path/filepath"
@@ -48,7 +49,7 @@ func TestBulkSpansOperations(t *testing.T) {
 	for _, size := range []int{maxPacket, maxPacket - 1, 512, 13} {
 		var storage bytes.Buffer
 		ends := 0
-		c.bulk = func(endpoint uint32, b []byte) (int, error) {
+		c.bulk = func(endpoint uint32, b []byte, _ uint32) (int, error) {
 			if len(b) > 16384 {
 				t.Fatalf("bulk size %d", len(b))
 			}
@@ -71,5 +72,26 @@ func TestBulkSpansOperations(t *testing.T) {
 		if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, payload) {
 			t.Fatalf("read %d: %v", size, err)
 		}
+	}
+}
+
+func TestUSBDrainsOnlyUntilIdle(t *testing.T) {
+	c := &usbConn{usbInterface: &usbInterface{in: 0x81}}
+	calls := 0
+	c.bulk = func(ep uint32, buf []byte, timeout uint32) (int, error) {
+		calls++
+		if ep != c.in || timeout > 50 {
+			t.Fatal("expected a short read")
+		}
+		if calls == 3 {
+			return 0, unix.ETIMEDOUT
+		}
+		return len(buf), nil
+	}
+	if err := c.drain(); err != nil || calls != 3 {
+		t.Fatalf("%d calls, %v", calls, err)
+	}
+	if err := c.drain(); err == nil || calls > 40 {
+		t.Fatal("drain must be bounded on a busy endpoint")
 	}
 }

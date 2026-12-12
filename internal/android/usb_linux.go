@@ -80,7 +80,7 @@ func usbDevices(root string) []device {
 type usbConn struct {
 	*usbInterface
 	file *os.File
-	bulk func(uint32, []byte) (int, error)
+	bulk func(uint32, []byte, uint32) (int, error)
 	done chan struct{}
 	once sync.Once
 }
@@ -99,7 +99,13 @@ func (u *usbInterface) open() (*usbConn, error) {
 		return nil, err
 	}
 	c := &usbConn{usbInterface: u, file: f, done: make(chan struct{})}
-	c.bulk = c.transfer
+	c.bulk = c.ioctl
+	// A host process exiting does not unplug the cable. Discard old
+	// responses before sending CNXN, including any pending AUTH token.
+	if err := c.drain(); err != nil {
+		c.Close()
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -113,15 +119,33 @@ type bulkTransfer struct {
 	data                      *byte
 }
 
+func (c *usbConn) drain() error {
+	buf := make([]byte, maxBulk)
+	for range 32 {
+		_, err := c.bulk(c.in, buf, 25)
+		if err == unix.ETIMEDOUT {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return errors.New("Android USB endpoint did not become idle")
+}
+
 func (c *usbConn) transfer(endpoint uint32, data []byte) (int, error) {
-	// USBDEVFS_BULK = _IOWR('U',2,struct usbdevfs_bulktransfer).
-	const request = 0xc0005502 | unsafe.Sizeof(bulkTransfer{})<<16
 	// Stay within the daemon's three-second cancellation budget, but
 	// allow a multi-packet transfer longer than an idle header poll.
 	timeout := uint32(1000)
 	if len(data) > c.packetSize {
 		timeout = 2500
 	}
+	return c.bulk(endpoint, data, timeout)
+}
+
+func (c *usbConn) ioctl(endpoint uint32, data []byte, timeout uint32) (int, error) {
+	// USBDEVFS_BULK = _IOWR('U',2,struct usbdevfs_bulktransfer).
+	const request = 0xc0005502 | unsafe.Sizeof(bulkTransfer{})<<16
 	t := bulkTransfer{endpoint, uint32(len(data)), timeout, unsafe.SliceData(data)}
 	raw, err := c.file.SyscallConn()
 	if err != nil {
@@ -151,7 +175,7 @@ func (c *usbConn) Read(b []byte) (int, error) {
 			return 0, io.ErrClosedPipe
 		default:
 		}
-		n, err := c.bulk(c.in, b)
+		n, err := c.transfer(c.in, b)
 		// A timeout after multiple packets may have consumed part of
 		// the payload. Reconnect instead of retrying a misaligned read.
 		if err == unix.ETIMEDOUT && len(b) <= c.packetSize || err == nil && n == 0 {
@@ -165,7 +189,7 @@ func (c *usbConn) Write(b []byte) (int, error) {
 	total := 0
 	for len(b) > 0 {
 		chunk := b[:min(len(b), maxBulk)]
-		n, err := c.bulk(c.out, chunk)
+		n, err := c.transfer(c.out, chunk)
 		total += n
 		if err != nil {
 			return total, err
@@ -177,7 +201,7 @@ func (c *usbConn) Write(b []byte) (int, error) {
 	}
 	// A zero-length packet ends the complete transfer, never an inner chunk.
 	if total > 0 && total%c.packetSize == 0 {
-		_, err := c.bulk(c.out, nil)
+		_, err := c.transfer(c.out, nil)
 		return total, err
 	}
 	return total, nil

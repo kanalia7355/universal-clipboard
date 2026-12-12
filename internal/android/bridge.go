@@ -216,8 +216,16 @@ func session(ctx context.Context, transport connection, serial, link, url string
 		}
 	}()
 
-	startup := time.AfterFunc(20*time.Second, cancel)
-	defer startup.Stop()
+	timedOut := make(chan struct{})
+	startup := time.AfterFunc(20*time.Second, func() { close(timedOut); cancel() })
+	defer func() {
+		startup.Stop()
+		select {
+		case <-timedOut:
+			err = errors.New("phone helper did not start within 20 seconds")
+		default:
+		}
+	}()
 	select {
 	case <-ctx.Done():
 		return false, ctx.Err()

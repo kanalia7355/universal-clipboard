@@ -191,3 +191,54 @@ func TestWiFiRestartBeforeStreamClose(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectCloseAndStaleResponses(t *testing.T) {
+	client, phone := wirePair(t)
+	done := make(chan error, 1)
+	go func() {
+		err := client.handshake(false)
+		if err == nil {
+			var stream io.ReadWriteCloser
+			stream, err = client.open(t.Context(), "exec:test")
+			if err == nil {
+				err = stream.Close()
+			}
+		}
+		done <- err
+	}()
+	expectPacket(t, phone, "CNXN")
+	phone.send("WRTE", 42, 5, []byte("old"))
+	phone.send("OKAY", 42, 5, nil)
+	phone.send("CLSE", 42, 5, nil)
+	phone.send("CNXN", 0x01000000, 4096, nil)
+	q := expectPacket(t, phone, "OPEN")
+	phone.send("OKAY", 8, q.a, nil)
+	closeMsg := expectPacket(t, phone, "CLSE")
+	if closeMsg.a != q.a || closeMsg.b != 8 {
+		t.Fatal("closed wrong stream")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBlockedCloseIsBounded(t *testing.T) {
+	client, phone := wirePair(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		stream, err := client.open(t.Context(), "exec:test")
+		if err == nil {
+			stream.Close()
+		} else {
+			t.Error(err)
+		}
+	}()
+	q := expectPacket(t, phone, "OPEN")
+	phone.send("OKAY", 8, q.a, nil)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("close blocked on an unresponsive peer")
+	}
+}

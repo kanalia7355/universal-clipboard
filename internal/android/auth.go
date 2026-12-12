@@ -109,7 +109,7 @@ func (d *direct) authorize(p packet, pair bool) (packet, error) {
 	if err := d.send("AUTH", 2, 0, sig); err != nil {
 		return packet{}, err
 	}
-	p, err = d.receive()
+	p, err = d.greeting()
 	if err != nil || p.command != "AUTH" {
 		return p, err
 	}
@@ -120,5 +120,5 @@ func (d *direct) authorize(p packet, pair bool) (packet, error) {
 	if err := d.send("AUTH", 3, 0, publicKey(&key.PublicKey)); err != nil {
 		return packet{}, err
 	}
-	return d.receive()
+	return d.greeting()
 }
