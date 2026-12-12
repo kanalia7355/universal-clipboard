@@ -70,7 +70,7 @@ WantedBy=default.target
 	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") == "" {
 		return fmt.Errorf("run uclip setup in your Wayland or X11 session")
 	}
-	backend, err := clipboard.New(clipboard.Options{})
+	backend, err := openClipboard(clipboard.Options{})
 	if err != nil {
 		return err
 	}

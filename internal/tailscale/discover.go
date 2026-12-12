@@ -3,10 +3,13 @@ package tailscale
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -62,9 +65,9 @@ type statusJSON struct {
 	} `json:"Peer"`
 }
 
-// Discoverer queries the local Tailscale CLI and caches same-user peer identities.
+// Discoverer queries the local Tailscale service and caches same-user peer identities.
 type Discoverer struct {
-	binPath string
+	socket string
 
 	mu         sync.RWMutex
 	snapshot   *Snapshot
@@ -92,35 +95,59 @@ func FindBinary() string {
 
 // NewDiscoverer creates a Tailscale peer discoverer.
 func NewDiscoverer() *Discoverer {
-	return &Discoverer{
-		binPath:    FindBinary(),
-		allowedIPs: make(map[string]Peer),
-	}
-}
-
-// Available reports whether the tailscale CLI was found.
-func (d *Discoverer) Available() bool {
-	return d.binPath != ""
-}
-
-// Refresh queries `tailscale status --json` and updates the cached peer table.
-func (d *Discoverer) Refresh(ctx context.Context) (*Snapshot, error) {
-	if d.binPath == "" {
-		d.binPath = FindBinary()
-		if d.binPath == "" {
-			return nil, errors.New("tailscale CLI not found")
+	d := &Discoverer{allowedIPs: make(map[string]Peer)}
+	if runtime.GOOS == "linux" {
+		d.socket = os.Getenv("TS_SOCKET")
+		if d.socket == "" {
+			d.socket = "/var/run/tailscale/tailscaled.sock"
 		}
 	}
+	return d
+}
 
+// Available reports whether local status discovery is configured.
+func (d *Discoverer) Available() bool {
+	if d.socket != "" {
+		info, err := os.Stat(d.socket)
+		return err == nil && info.Mode()&os.ModeSocket != 0
+	}
+	return FindBinary() != ""
+}
+
+func (d *Discoverer) status(ctx context.Context, raw *statusJSON) error {
+	if d.socket == "" {
+		// macOS can expose Tailscale through the app bundle only.
+		out, err := exec.CommandContext(ctx, FindBinary(), "status", "--json").Output()
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(out, raw)
+	}
+	// Use the same read-only LocalAPI as "tailscale status --json".
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", d.socket)
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://local-tailscaled.sock/localapi/v0/status", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Tailscale status: %s", resp.Status)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(raw)
+}
+
+// Refresh queries the local service and updates the cached peer table.
+func (d *Discoverer) Refresh(ctx context.Context) (*Snapshot, error) {
 	rctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(rctx, d.binPath, "status", "--json").Output()
-	if err != nil {
-		return nil, err
-	}
-
 	var raw statusJSON
-	if err := json.Unmarshal(out, &raw); err != nil {
+	if err := d.status(rctx, &raw); err != nil {
 		return nil, err
 	}
 

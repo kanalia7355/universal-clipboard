@@ -3,480 +3,185 @@
 package clipboard
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
+
+	native "golang.design/x/clipboard"
 
 	"github.com/narasaka/universal-clipboard/internal/protocol"
 )
 
-type linuxMode int
+type linuxBackend struct{ opts Options }
 
-const (
-	modeWayland linuxMode = iota
-	modeX11
-)
-
-type linuxBackend struct {
-	opts      Options
-	mode      linuxMode
-	wlCopyBin string
-	wlPaste   string
-	xclipBin  string
-
-	mu        sync.Mutex
-	activeCmd *exec.Cmd
-	closed    bool
-}
-
-// New creates the best available Linux clipboard backend (Wayland wl-clipboard or X11 xclip).
 func New(opts Options) (Backend, error) {
+	if err := native.Init(); err != nil {
+		return nil, fmt.Errorf("connect to Wayland data-control or X11: %w", err)
+	}
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = protocol.DefaultMaxPayloadBytes
 	}
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = 300 * time.Millisecond
 	}
-
-	b := &linuxBackend{opts: opts}
-
-	wlCopy, errCopy := exec.LookPath("wl-copy")
-	wlPaste, errPaste := exec.LookPath("wl-paste")
-	if os.Getenv("WAYLAND_DISPLAY") != "" && errCopy == nil && errPaste == nil {
-		b.mode = modeWayland
-		b.wlCopyBin = wlCopy
-		b.wlPaste = wlPaste
-		return b, nil
-	}
-
-	xclip, errXclip := exec.LookPath("xclip")
-	if os.Getenv("DISPLAY") != "" && errXclip == nil {
-		b.mode = modeX11
-		b.xclipBin = xclip
-		return b, nil
-	}
-
-	// If Wayland binaries exist even when WAYLAND_DISPLAY is injected later via systemd env
-	if errCopy == nil && errPaste == nil {
-		b.mode = modeWayland
-		b.wlCopyBin = wlCopy
-		b.wlPaste = wlPaste
-		return b, nil
-	}
-	if errXclip == nil {
-		b.mode = modeX11
-		b.xclipBin = xclip
-		return b, nil
-	}
-
-	return nil, errors.New("no clipboard utility found: install wl-clipboard (Wayland) or xclip (X11)")
+	return &linuxBackend{opts: opts}, nil
 }
 
-func (b *linuxBackend) Name() string {
-	if b.mode == modeWayland {
-		return "linux-wayland (wl-clipboard)"
-	}
-	return "linux-x11 (xclip)"
-}
+func (b *linuxBackend) Name() string { return "linux (native Wayland/X11)" }
+func (b *linuxBackend) Close() error { return nil }
 
+var imageTypes = []string{"image/gif", "image/png", "image/jpeg", "image/webp"}
+
+// Read only the selected representation. Keep image/file priority when
+// a file manager also advertises a text fallback.
 func (b *linuxBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error) {
-	if b.mode == modeWayland {
-		return b.readWayland(ctx)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	formats, err := native.Formats(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return b.readX11(ctx)
+	offered := make(map[string]native.Format, len(formats))
+	for _, f := range formats {
+		name := strings.ToLower(f.MIME())
+		switch name {
+		case "x-kde-passwordmanagerhint", "org.nspasteboard.concealedtype", "org.nspasteboard.transienttype":
+			return nil, nil
+		}
+		offered[name] = f
+	}
+	read := func(mime string, limit int) []byte {
+		f, ok := offered[mime]
+		if !ok {
+			return nil
+		}
+		data, err := native.Read(ctx, f)
+		if err != nil || len(data) > limit {
+			return nil
+		}
+		return data
+	}
+	if b.opts.SyncImages {
+		for _, mime := range imageTypes {
+			if data := read(mime, b.opts.MaxBytes); len(data) > 0 {
+				return &protocol.ClipboardItem{Kind: protocol.KindImage, MIMEType: mime, Data: data}, nil
+			}
+		}
+	}
+	if b.opts.SyncFiles {
+		if data := read("text/uri-list", 64<<10); len(data) > 0 {
+			if item, ok := b.itemFromFileURIList(string(data)); ok {
+				return item, nil
+			}
+		}
+	}
+	for _, mime := range []string{"text/plain;charset=utf-8", "text/plain", "utf8_string", "string", "text"} {
+		if data := read(mime, b.opts.MaxBytes); len(data) > 0 {
+			return &protocol.ClipboardItem{Kind: protocol.KindText, MIMEType: "text/plain;charset=utf-8", Data: data, HTML: string(read("text/html", 1<<20))}, nil
+		}
+	}
+	return nil, nil
 }
 
 func (b *linuxBackend) Write(ctx context.Context, item *protocol.ClipboardItem) error {
 	if item == nil {
 		return nil
 	}
-	if b.mode == modeWayland {
-		return b.writeWayland(ctx, item)
-	}
-	return b.writeX11(ctx, item)
-}
-
-func (b *linuxBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
-	ch := make(chan ChangeEvent, 8)
-	if b.mode == modeWayland {
-		go b.watchWayland(ctx, ch)
-		return ch, nil
-	}
-	go b.watchX11(ctx, ch)
-	return ch, nil
-}
-
-func (b *linuxBackend) Close() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.closed = true
-	b.stopActiveCmdLocked()
-	return nil
-}
-
-func (b *linuxBackend) stopActiveCmdLocked() {
-	if b.activeCmd != nil && b.activeCmd.Process != nil {
-		_ = b.activeCmd.Process.Kill()
-		// The reaper started in writeWayland owns the only call to Wait.
-	}
-	b.activeCmd = nil
-}
-
-func (b *linuxBackend) watchWayland(ctx context.Context, ch chan<- ChangeEvent) {
-	defer close(ch)
-	backoff := 200 * time.Millisecond
-
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		cmd := exec.CommandContext(ctx, b.wlPaste, "--watch", "sh", "-c", "echo uclip_change")
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-				continue
-			}
-		}
-		if err := cmd.Start(); err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-				if backoff < 5*time.Second {
-					backoff *= 2
-				}
-				continue
-			}
-		}
-		backoff = 200 * time.Millisecond
-
-		scanner := bufio.NewScanner(stdout)
-		for scanner.Scan() {
-			if strings.TrimSpace(scanner.Text()) == "" {
-				continue
-			}
-			select {
-			case ch <- ChangeEvent{}:
-			default:
-				// Coalesce bursty clipboard events
-			}
-		}
-		_ = cmd.Wait()
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-	}
-}
-
-func (b *linuxBackend) readWayland(ctx context.Context) (*protocol.ClipboardItem, error) {
-	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
-	out, err := exec.CommandContext(rctx, b.wlPaste, "--list-types").Output()
-	if err != nil {
-		// Empty clipboard exits non-zero ("Nothing is copied")
-		return nil, nil
-	}
-	types := parseTypeLines(string(out))
-	if len(types) == 0 {
-		return nil, nil
-	}
-
-	// Skip password managers / sensitive copies
-	if hasType(types, "x-kde-passwordManagerHint") {
-		hint, _ := b.wlPasteType(rctx, "x-kde-passwordManagerHint", 64)
-		if strings.EqualFold(strings.TrimSpace(string(hint)), "secret") || len(hint) == 0 {
-			return nil, nil
-		}
-	}
-	if hasType(types, "org.nspasteboard.ConcealedType") || hasType(types, "org.nspasteboard.TransientType") {
-		return nil, nil
-	}
-
-	// 1. Images (prioritize GIF for animations, then PNG, JPEG, WebP)
-	if b.opts.SyncImages {
-		for _, mime := range []string{"image/gif", "image/png", "image/jpeg", "image/webp"} {
-			if hasType(types, mime) {
-				data, err := b.wlPasteType(rctx, mime, b.opts.MaxBytes)
-				if err != nil || len(data) == 0 {
-					continue
-				}
-				return &protocol.ClipboardItem{
-					Kind:     protocol.KindImage,
-					MIMEType: mime,
-					Data:     data,
-				}, nil
-			}
-		}
-	}
-
-	// 2. Copied files (media/documents from file manager)
-	if b.opts.SyncFiles && hasType(types, "text/uri-list") {
-		raw, err := b.wlPasteType(rctx, "text/uri-list", 64*1024)
-		if err == nil && len(raw) > 0 {
-			if item, ok := b.itemFromFileURIList(string(raw)); ok {
-				return item, nil
-			}
-		}
-	}
-
-	// 3. Plain text (+ optional HTML)
-	for _, mime := range []string{"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"} {
-		if hasType(types, mime) {
-			data, err := b.wlPasteType(rctx, mime, b.opts.MaxBytes)
-			if err != nil || len(data) == 0 {
-				continue
-			}
-			item := &protocol.ClipboardItem{
-				Kind:     protocol.KindText,
-				MIMEType: "text/plain;charset=utf-8",
-				Data:     data,
-			}
-			if hasType(types, "text/html") {
-				if htmlBytes, err := b.wlPasteType(rctx, "text/html", 1<<20); err == nil && len(htmlBytes) > 0 {
-					item.HTML = string(htmlBytes)
-				}
-			}
-			return item, nil
-		}
-	}
-
-	return nil, nil
-}
-
-func (b *linuxBackend) wlPasteType(ctx context.Context, mimeType string, maxBytes int) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, b.wlPaste, "--no-newline", "--type", mimeType)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	data, readErr := protocol.ReadLimited(stdout, maxBytes)
-	if readErr != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return nil, readErr
-	}
-	if err := cmd.Wait(); err != nil {
-		return nil, err
-	}
-	return data, nil
-}
-
-func (b *linuxBackend) writeWayland(ctx context.Context, item *protocol.ClipboardItem) error {
-	var mimeType string
-	var payload []byte
-
+	var err error
 	switch item.Kind {
 	case protocol.KindText:
-		mimeType = "text/plain;charset=utf-8"
-		payload = item.Data
+		_, err = native.Write(ctx, native.FmtText, item.Data)
 	case protocol.KindImage:
-		mimeType = item.MIMEType
-		if mimeType == "" {
-			mimeType = GuessImageMIME("", item.Data)
+		mime := item.MIMEType
+		if mime == "" {
+			mime = GuessImageMIME("", item.Data)
 		}
-		if mimeType == "" {
-			mimeType = "image/png"
+		if mime == "" {
+			mime = "image/png"
 		}
-		payload = item.Data
+		_, err = native.Write(ctx, native.Register(mime), item.Data)
 	case protocol.KindFile:
-		savedPath, err := SaveReceivedFile(b.opts.CacheDir, item.Filename, item.Data)
-		if err != nil {
-			return fmt.Errorf("save received file: %w", err)
+		path, e := SaveReceivedFile(b.opts.CacheDir, item.Filename, item.Data)
+		if e != nil {
+			return e
 		}
-		mimeType = "text/uri-list"
-		payload = []byte(FormatFileURI(savedPath))
+		_, err = native.WriteFiles(ctx, []string{path})
 	default:
 		return fmt.Errorf("unsupported clipboard kind: %s", item.Kind)
 	}
-
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.closed {
-		return nil
-	}
-	b.stopActiveCmdLocked()
-
-	cmd := exec.Command(b.wlCopyBin, "--foreground", "--type", mimeType)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	if _, err := io.Copy(stdin, bytes.NewReader(payload)); err != nil {
-		_ = stdin.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return err
-	}
-	if err := stdin.Close(); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return err
-	}
-	b.activeCmd = cmd
-
-	// Reap cmd automatically when another application takes selection ownership.
-	go func(c *exec.Cmd) {
-		_ = c.Wait()
-		b.mu.Lock()
-		if b.activeCmd == c {
-			b.activeCmd = nil
-		}
-		b.mu.Unlock()
-	}(cmd)
-
-	// Give wl-copy a brief moment to register the Wayland selection offer.
-	select {
-	case <-ctx.Done():
-	case <-time.After(40 * time.Millisecond):
-	}
-	return nil
+	return err
 }
 
-func (b *linuxBackend) watchX11(ctx context.Context, ch chan<- ChangeEvent) {
-	defer close(ch)
+func (b *linuxBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
+	if b.opts.ServeCopy {
+		go b.serveCopy(ctx)
+	}
+	ch := make(chan ChangeEvent, 1)
+	go func() {
+		defer close(ch)
+		if os.Getenv("WAYLAND_DISPLAY") == "" {
+			b.poll(ctx, ch)
+			return
+		}
+		opts := []native.Option{native.FmtText}
+		if b.opts.SyncFiles {
+			opts = append(opts, native.FmtFiles)
+		}
+		if b.opts.SyncImages {
+			for _, mime := range imageTypes {
+				opts = append(opts, native.Register(mime))
+			}
+		}
+		// Treat notifications as triggers. Read checks all sensitive markers
+		// and picks one format even when the source offers several.
+		for ctx.Err() == nil {
+			watchCtx, stop := context.WithCancel(ctx)
+			for change := range native.Watch(watchCtx, opts...) {
+				if !change.Sensitive {
+					select {
+					case ch <- ChangeEvent{}:
+					default:
+					}
+				}
+			}
+			stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}()
+	return ch, nil
+}
+
+func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
 	ticker := time.NewTicker(b.opts.PollInterval)
 	defer ticker.Stop()
-
-	var lastHash string
+	var last string
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			item, err := b.readX11(ctx)
+			item, err := b.Read(ctx)
 			if err != nil || item == nil {
 				continue
 			}
-			h := protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
-			if h != lastHash {
-				lastHash = h
-				item.Hash = h
+			item.Hash = protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
+			if item.Hash != last {
 				select {
 				case ch <- ChangeEvent{Item: item}:
-				default:
+					last = item.Hash
+				case <-ctx.Done():
+					return
 				}
 			}
 		}
 	}
-}
-
-func (b *linuxBackend) readX11(ctx context.Context) (*protocol.ClipboardItem, error) {
-	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	out, err := exec.CommandContext(rctx, b.xclipBin, "-selection", "clipboard", "-t", "TARGETS", "-o").Output()
-	if err != nil {
-		return nil, nil
-	}
-	types := parseTypeLines(string(out))
-	if len(types) == 0 {
-		return nil, nil
-	}
-	if hasType(types, "x-kde-passwordManagerHint") {
-		return nil, nil
-	}
-
-	if b.opts.SyncImages {
-		for _, mime := range []string{"image/gif", "image/png", "image/jpeg", "image/webp"} {
-			if hasType(types, mime) {
-				data, err := b.xclipRead(rctx, mime, b.opts.MaxBytes)
-				if err == nil && len(data) > 0 {
-					return &protocol.ClipboardItem{Kind: protocol.KindImage, MIMEType: mime, Data: data}, nil
-				}
-			}
-		}
-	}
-
-	if b.opts.SyncFiles && hasType(types, "text/uri-list") {
-		raw, err := b.xclipRead(rctx, "text/uri-list", 64*1024)
-		if err == nil && len(raw) > 0 {
-			if item, ok := b.itemFromFileURIList(string(raw)); ok {
-				return item, nil
-			}
-		}
-	}
-
-	for _, mime := range []string{"UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING"} {
-		if hasType(types, mime) {
-			data, err := b.xclipRead(rctx, mime, b.opts.MaxBytes)
-			if err == nil && len(data) > 0 {
-				return &protocol.ClipboardItem{Kind: protocol.KindText, MIMEType: "text/plain;charset=utf-8", Data: data}, nil
-			}
-		}
-	}
-	return nil, nil
-}
-
-func (b *linuxBackend) xclipRead(ctx context.Context, mimeType string, maxBytes int) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, b.xclipBin, "-selection", "clipboard", "-t", mimeType, "-o")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	data, err := protocol.ReadLimited(stdout, maxBytes)
-	if err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return nil, err
-	}
-	if err := cmd.Wait(); err != nil {
-		return nil, err
-	}
-	return data, nil
-}
-
-func (b *linuxBackend) writeX11(ctx context.Context, item *protocol.ClipboardItem) error {
-	var mimeType string
-	var payload []byte
-	switch item.Kind {
-	case protocol.KindText:
-		mimeType = "UTF8_STRING"
-		payload = item.Data
-	case protocol.KindImage:
-		mimeType = item.MIMEType
-		if mimeType == "" {
-			mimeType = "image/png"
-		}
-		payload = item.Data
-	case protocol.KindFile:
-		savedPath, err := SaveReceivedFile(b.opts.CacheDir, item.Filename, item.Data)
-		if err != nil {
-			return err
-		}
-		mimeType = "text/uri-list"
-		payload = []byte(FormatFileURI(savedPath))
-	default:
-		return fmt.Errorf("unsupported clipboard kind: %s", item.Kind)
-	}
-
-	cmd := exec.CommandContext(ctx, b.xclipBin, "-selection", "clipboard", "-t", mimeType, "-i")
-	cmd.Stdin = bytes.NewReader(payload)
-	return cmd.Run()
 }
 
 func (b *linuxBackend) itemFromFileURIList(raw string) (*protocol.ClipboardItem, bool) {
@@ -510,24 +215,4 @@ func (b *linuxBackend) itemFromFileURIList(raw string) (*protocol.ClipboardItem,
 		Filename: filepath.Base(p),
 		Data:     data,
 	}, true
-}
-
-func parseTypeLines(out string) []string {
-	var res []string
-	for _, line := range strings.Split(out, "\n") {
-		t := strings.TrimSpace(line)
-		if t != "" {
-			res = append(res, t)
-		}
-	}
-	return res
-}
-
-func hasType(types []string, target string) bool {
-	for _, t := range types {
-		if strings.EqualFold(t, target) {
-			return true
-		}
-	}
-	return false
 }

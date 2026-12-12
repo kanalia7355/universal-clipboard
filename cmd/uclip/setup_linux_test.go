@@ -9,17 +9,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/narasaka/universal-clipboard/internal/clipboard"
 	"github.com/narasaka/universal-clipboard/internal/config"
 )
 
+type testClipboard struct{ clipboard.Backend }
+
+func (testClipboard) Close() error { return nil }
+
 func setupHome(t *testing.T) string {
 	t.Helper()
+	old := openClipboard
+	openClipboard = func(clipboard.Options) (clipboard.Backend, error) { return testClipboard{}, nil }
+	t.Cleanup(func() { openClipboard = old })
 	home := filepath.Join(t.TempDir(), "home space")
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("PATH", bin)
 	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
