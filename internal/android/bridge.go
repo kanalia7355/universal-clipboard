@@ -303,6 +303,10 @@ func syncText(ctx context.Context, send func(string) error, lines <-chan string,
 	}
 	log.Printf("android: connected via %s, ready for copy and paste", link)
 
+	return exchange(ctx, client, send, lines, copies, limit)
+}
+
+func exchange(ctx context.Context, client phone.Client, send func(string) error, lines, copies <-chan string, limit int) error {
 	// A Wi-Fi link can drop silently. Ping the helper and expect PONG.
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
@@ -318,19 +322,27 @@ func syncText(ctx context.Context, send func(string) error, lines <-chan string,
 			if len(text) > maxTextBytes {
 				continue
 			}
+			started := time.Now()
 			if err := send("SET " + base64.StdEncoding.EncodeToString([]byte(text))); err != nil {
 				return fmt.Errorf("write to phone: %w", err)
 			}
-		case <-ping.C:
-			if !pending.IsZero() && time.Since(pending) > 15*time.Second {
-				return errors.New("phone stopped responding")
+			// A PONG may already be queued while a large SET is writing.
+			// Count only time spent able to receive it. writeLine separately
+			// bounds the time without progress on the outgoing connection.
+			if !pending.IsZero() {
+				pending = pending.Add(time.Since(started))
 			}
-			if pending.IsZero() {
-				pending = time.Now()
+		case <-ping.C:
+			if !pending.IsZero() {
+				if time.Since(pending) > 15*time.Second {
+					return errors.New("phone stopped responding")
+				}
+				continue
 			}
 			if err := send("PING"); err != nil {
 				return fmt.Errorf("write to phone: %w", err)
 			}
+			pending = time.Now()
 		case line, ok := <-lines:
 			if !ok {
 				return errors.New("phone disconnected")

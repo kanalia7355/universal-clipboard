@@ -12,6 +12,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/narasaka/universal-clipboard/internal/phone"
 )
 
 // fakeDaemon serves the two endpoints the bridge uses.
@@ -194,6 +196,37 @@ func TestWriteDeadlineTracksProgress(t *testing.T) {
 		start = time.Now()
 		if err := writeLine(w, "PING", cancel); err == nil || time.Since(start) != 15*time.Second {
 			t.Fatalf("stalled transfer after %s: %v", time.Since(start), err)
+		}
+	})
+}
+
+func TestHeartbeatExcludesSlowWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lines, copies := make(chan string), make(chan string)
+		done := make(chan error, 1)
+		pings := make(chan struct{}, 2)
+		send := func(line string) error {
+			if line == "PING" {
+				pings <- struct{}{}
+			} else {
+				time.Sleep(25 * time.Second)
+			}
+			return nil
+		}
+		go func() { done <- exchange(t.Context(), phone.Client{}, send, lines, copies, 1024) }()
+		<-pings
+		copies <- "large copy"
+		// The second tick expires during SET. Give it a chance to run before
+		// delivering the phone's reply, as if select picked that tick first.
+		time.Sleep(26 * time.Second)
+		select {
+		case lines <- "PONG":
+		case err := <-done:
+			t.Fatalf("slow write dropped session: %v", err)
+		}
+		<-pings
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "phone stopped responding") {
+			t.Fatalf("missing heartbeat should disconnect, got %v", err)
 		}
 	})
 }
