@@ -78,7 +78,7 @@ Usage:
   uclip copy [text]     Copy text/stdin to local clipboard (and sync)
   uclip paste           Output current local clipboard to stdout
   uclip keygen          Generate a random 256-bit E2EE secret
-  uclip doctor          Check clipboard backend, Tailscale, and Continuity readiness
+  uclip doctor          Check the clipboard backend and Tailscale
   uclip version         Print version information
 `)
 }
@@ -289,7 +289,7 @@ func runStatus(args []string) error {
 	if ts, ok := data["tailscale"].(map[string]any); ok {
 		if self, ok := ts["self"].(map[string]any); ok {
 			if ips, ok := self["tailscale_ips"].([]any); ok && len(ips) > 0 {
-				fmt.Printf("  iOS fallback UI / Shortcuts URL: http://%v:%v/\n", ips[0], data["port"])
+				fmt.Printf("  Optional web clipboard: http://%v:%v/\n", ips[0], data["port"])
 			}
 		}
 	}
@@ -314,8 +314,8 @@ func runPeers(args []string) error {
 			state = "online"
 		}
 		note := ""
-		if strings.EqualFold(p.OS, "ios") {
-			note = " (syncs via macOS Universal Clipboard or direct iOS API)"
+		if strings.EqualFold(p.OS, "ios") && runtime.GOOS == "linux" {
+			note = " (native iPhone sync uses USB or local Wi-Fi)"
 		} else if strings.EqualFold(p.OS, "macos") {
 			note = " (bridges iOS Universal Clipboard <-> Linux)"
 		}
@@ -411,9 +411,13 @@ func runDoctor() error {
 		_ = backend.Close()
 	}
 
+	if runtime.GOOS == "linux" {
+		fmt.Println("[INFO] For native iPhone sync over USB or local Wi-Fi, check journalctl --user -u uclip-iphone -n 20.")
+	}
+
 	disc := tailscale.NewDiscoverer()
 	if !disc.Available() {
-		fmt.Printf("[WARN] Tailscale CLI not found (install Tailscale or use --relay mode)\n")
+		fmt.Println("[INFO] Tailscale CLI not found. Desktop peers can use relay mode.")
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
@@ -437,10 +441,6 @@ func runDoctor() error {
 				}
 			}
 			fmt.Printf("       Online tailnet peers: %d macOS, %d iOS, %d Linux\n", macs, iosCount, linuxCount)
-			if macs == 0 && iosCount > 0 {
-				fmt.Printf("[INFO] No macOS peer currently online. When a Mac is awake nearby, iOS syncs with zero extra steps via Apple Universal Clipboard. Otherwise use http://%s:%d/ on iOS.\n",
-					snap.Self.PrimaryIP(), cfg.Port)
-			}
 		}
 	}
 	return nil

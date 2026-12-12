@@ -1,14 +1,15 @@
-# iOS Setup — Direct iOS ↔ Linux Text Sync (No Mac Bridge Required)
+# Legacy iPhone app and keyboard
 
-`UClipIOS` talks **directly** to your Linux `uclip` daemon over Tailscale (`http://<linux-tailscale-ip>:8377`), with no Mac required in the middle.
+**For native Copy and Paste, follow the [Linux and iPhone setup](../README.md#linux-and-iphone-setup).** Both services run on Linux. You can skip Xcode, signing, and the custom keyboard. If you already installed the app, you can remove it after pairing and testing both directions.
 
-Text-only is the default v1 scope (media support can be re-enabled later once text flow feels dialed in).
+The source in this directory is retained for manual transfers over Tailscale.
 
----
+<details>
+<summary>Build and use the optional legacy app</summary>
 
 ## How the Custom Keyboard (`UClipKeyboard`) Flow Works
 
-Just like Hex's keyboard extension, `UClipKeyboard` runs in the foreground inside any iOS app while typing:
+`UClipKeyboard` runs in the foreground inside any iOS app while typing:
 
 - **Linux → iOS**:
   1. Copy text on Linux (`Ctrl+C`).
@@ -35,7 +36,7 @@ open UClipIOS.xcodeproj
 ```
 1. In Xcode, select your **Team** under **Signing & Capabilities** for both the `UClipIOS` and `UClipKeyboard` targets (update the bundle ID prefix / App Group ID if needed so both targets share the same App Group).
 2. Run `UClipIOS` onto your iPhone.
-3. Open **uclip** once on your iPhone and verify the Linux Tailscale URL (default: `http://100.76.70.69:8377`).
+3. Open **uclip** once on your iPhone and verify the Linux Tailscale URL (`http://<linux-tailscale-ip>:8377`).
 4. Enable the custom keyboard:
    - **Settings → General → Keyboard → Keyboards → Add New Keyboard… → uclip**
    - Tap **uclip** → turn ON **Allow Full Access** (required for Tailscale networking + clipboard access).
@@ -46,3 +47,5 @@ open UClipIOS.xcodeproj
 ## Zero-Xcode Quick Test (Safari Web UI)
 
 Before building in Xcode, you can test direct iOS ↔ Linux sync immediately by opening `http://<linux-tailscale-ip>:8377/` in Safari on your iPhone (with Tailscale connected).
+
+</details>
