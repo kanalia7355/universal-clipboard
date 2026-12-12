@@ -75,6 +75,11 @@ WantedBy=default.target
 	if err != nil {
 		return err
 	}
+	if hasLegacyIPhoneUnit() {
+		if err := checkForeground(ctx, cfg.Port); err != nil {
+			return err
+		}
+	}
 
 	unit := `[Unit]
 Description=UClip desktop clipboard sync
@@ -131,6 +136,17 @@ func unitEnv(keys ...string) string {
 		}
 	}
 	return env.String()
+}
+
+// A service restart cannot replace a foreground daemon on this port.
+// Partial configs generate a different device ID on each load, so check
+// for any UClip listener before changing settings or retiring a helper.
+func checkForeground(ctx context.Context, port int) error {
+	if exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", "uclip.service").Run() != nil &&
+		daemonID(ctx, fmt.Sprintf("127.0.0.1:%d", port)) != "" {
+		return errors.New("stop the foreground uclip up with Ctrl+C before changing sync settings")
+	}
+	return nil
 }
 
 func checkService() error {
@@ -321,11 +337,8 @@ func setPhoneSync(action string) error {
 	if err != nil {
 		return err
 	}
-	// A foreground daemon cannot reload settings via a service restart.
-	if serviceErr != nil || exec.Command("systemctl", "--user", "is-active", "--quiet", "uclip.service").Run() != nil {
-		if daemonMatches(context.Background(), fmt.Sprintf("127.0.0.1:%d", cfg.Port), cfg.DeviceID) {
-			return errors.New("stop the foreground uclip up with Ctrl+C before changing phone sync")
-		}
+	if err := checkForeground(context.Background(), cfg.Port); err != nil {
+		return err
 	}
 	path, err = filepath.EvalSymlinks(path)
 	if err != nil {
@@ -376,7 +389,7 @@ func removeIPhoneUnit(explicit bool) error {
 	if os.IsNotExist(err) {
 		if explicit && hasLegacyIPhoneUnit() {
 			// A dangling symlink must not block an explicit migration.
-			if err := os.Remove(unit); err != nil {
+			if err := os.Remove(unit); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 			return runCommand("systemctl", "--user", "daemon-reload")
@@ -414,7 +427,7 @@ func removeIPhoneUnit(explicit bool) error {
 	if err := runCommand("systemctl", "--user", "disable", "--now", "--quiet", "uclip-iphone.service"); err != nil {
 		return err
 	}
-	if err := os.Remove(unit); err != nil {
+	if err := os.Remove(unit); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return runCommand("systemctl", "--user", "daemon-reload")

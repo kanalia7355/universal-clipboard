@@ -91,6 +91,28 @@ func TestPhoneControlsRejectForegroundDaemon(t *testing.T) {
 	if got, err := config.Load(config.DefaultPath()); err != nil || !got.IPhoneEnabled {
 		t.Fatalf("pause was persisted: %v", err)
 	}
+	// A partial config generates a fresh device ID on each load.
+	partial := fmt.Sprintf(`{"port":%d,"iphone_enabled":true}`, cfg.Port)
+	if err := installFile(config.DefaultPath(), []byte(partial)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("stop", "--iphone"); err == nil || !strings.Contains(err.Error(), "foreground") {
+		t.Errorf("partial config: %v", err)
+	}
+	if data, err := os.ReadFile(config.DefaultPath()); err != nil || string(data) != partial {
+		t.Errorf("partial config changed: %s (%v)", data, err)
+	}
+	if err := installFile(legacyIPhoneUnit(), []byte("[Service]\n")); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"setup"}, {"setup", "--iphone", "--reuse"}} {
+		if err := runCLI(args...); err == nil || !strings.Contains(err.Error(), "foreground") {
+			t.Errorf("migration %v: %v", args, err)
+		}
+	}
+	if !hasLegacyIPhoneUnit() {
+		t.Fatal("setup removed the helper while the replacement port was occupied")
+	}
 }
 
 func TestPhoneBridgeProfile(t *testing.T) {

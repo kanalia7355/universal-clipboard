@@ -365,3 +365,38 @@ func TestMigrateWhilePaused(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSetupRetiresLinkedIPhoneUnit(t *testing.T) {
+	home := setupHome(t)
+	target := filepath.Join(home, "external.service")
+	if err := installFile(target, []byte("[Service]\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(legacyIPhoneUnit()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, legacyIPhoneUnit()); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+echo "$@" >> "$HOME/calls"
+if [ "$2" = disable ]; then
+  /bin/rm "$XDG_CONFIG_HOME/systemd/user/uclip-iphone.service"
+fi
+`
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("setup", "--iphone", "--reuse"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatal(err)
+	}
+	if calls, err := os.ReadFile(filepath.Join(home, "calls")); err != nil || !strings.HasSuffix(string(calls), "--user daemon-reload\n--user restart uclip.service\n") {
+		t.Fatalf("replacement service not started: %s (%v)", calls, err)
+	}
+}

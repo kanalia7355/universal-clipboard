@@ -229,7 +229,7 @@ func handleOccupiedPort(ctx context.Context, addr *net.TCPAddr, deviceID string,
 	if len(target.IP) == 0 || target.IP.IsUnspecified() {
 		target.IP = net.IPv4(127, 0, 0, 1)
 	}
-	if !target.IP.IsLoopback() || !daemonMatches(ctx, target.String(), deviceID) {
+	if !target.IP.IsLoopback() || deviceID == "" || daemonID(ctx, target.String()) != deviceID {
 		return fmt.Errorf("port %d is already in use. Stop the service using it or choose another port with --port", addr.Port)
 	}
 
@@ -245,24 +245,25 @@ func handleOccupiedPort(ctx context.Context, addr *net.TCPAddr, deviceID string,
 	return nil
 }
 
-func daemonMatches(ctx context.Context, address, deviceID string) bool {
+func daemonID(ctx context.Context, address string) string {
 	client := http.Client{
 		Timeout:       time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/v1/health", nil)
 	if err != nil {
-		return false
+		return ""
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return ""
 	}
 	defer resp.Body.Close()
 	var health protocol.PeerHealth
-	return resp.StatusCode == http.StatusOK &&
-		json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&health) == nil &&
-		health.Version != "" && health.DeviceID != "" && health.DeviceID == deviceID
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&health) != nil || health.Version == "" {
+		return ""
+	}
+	return health.DeviceID
 }
 
 func runRelay(ctx context.Context, c *cli.Command) error {
