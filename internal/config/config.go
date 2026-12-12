@@ -89,7 +89,9 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			cfg := Default()
-			_ = Save(path, cfg)
+			if err := Save(path, cfg); err != nil {
+				return nil, err
+			}
 			return cfg, nil
 		}
 		return nil, err

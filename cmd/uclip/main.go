@@ -335,7 +335,10 @@ func runCopy(args []string) error {
 			return err
 		}
 	}
-	cfg, _ := config.Load(config.DefaultPath())
+	cfg, err := config.Load(config.DefaultPath())
+	if err != nil {
+		return err
+	}
 	backend, err := clipboard.New(clipboard.Options{
 		MaxBytes:   cfg.MaxPayloadBytes(),
 		SyncImages: true,
@@ -355,7 +358,10 @@ func runCopy(args []string) error {
 }
 
 func runPaste(args []string) error {
-	cfg, _ := config.Load(config.DefaultPath())
+	cfg, err := config.Load(config.DefaultPath())
+	if err != nil {
+		return err
+	}
 	backend, err := clipboard.New(clipboard.Options{
 		MaxBytes:        cfg.MaxPayloadBytes(),
 		SyncImages:      true,
