@@ -14,3 +14,5 @@ import (
 func startIPhone(context.Context, *config.Config, *log.Logger, *sync.WaitGroup) {}
 
 func startAndroid(context.Context, *config.Config, *log.Logger, *sync.WaitGroup) {}
+
+func warnSharedPairing() {}

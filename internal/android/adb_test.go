@@ -1,6 +1,7 @@
 package android
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +31,7 @@ func TestNetworkTransport(t *testing.T) {
 func fakeServer(t *testing.T, reply func(string, string) string) sharedServer {
 	t.Helper()
 	t.Setenv("PATH", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -209,5 +211,55 @@ func TestStartupBackoff(t *testing.T) {
 	}
 	if got := r.failure(now.Add(2*time.Minute), errAccessDenied); got != time.Minute {
 		t.Fatalf("denied: %s", got)
+	}
+}
+
+func TestDirectWiFiWithUnrelatedServer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	address := ln.Addr().String()
+	fakeServer(t, func(id, cmd string) string {
+		if cmd != "host:devices" {
+			t.Errorf("unexpected shared request %s", cmd)
+		}
+		return address + "\tunauthorized\n"
+	})
+	if _, err := hostKey(true); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	f := finder{pairing: Pairing{Serial: "paired", Address: address}}
+	done := make(chan error, 1)
+	go func() {
+		c, link, err := f.find(ctx)
+		if c != nil {
+			c.Close()
+		}
+		if err == nil && (c == nil || link != "Wi-Fi") {
+			err = errors.New("no direct Wi-Fi connection")
+		}
+		done <- err
+	}()
+	ln.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second))
+	raw, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	raw.SetDeadline(time.Now().Add(5 * time.Second))
+	phone := newDirect(raw)
+	expectPacket(t, phone, "CNXN")
+	phone.send("CNXN", 0x01000000, 4096, nil)
+	query := expectPacket(t, phone, "OPEN")
+	phone.send("OKAY", 1, query.a, nil)
+	phone.send("WRTE", 1, query.a, []byte("paired\nUCLIP_OK\n"))
+	expectPacket(t, phone, "OKAY")
+	phone.send("CLSE", 1, query.a, nil)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

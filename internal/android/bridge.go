@@ -110,7 +110,7 @@ func (f *finder) find(ctx context.Context) (connection, string, error) {
 			if d.state != "device" || d.network() != network {
 				continue
 			}
-			if d.usb != nil && d.transport != "" && d.transport != f.pairing.Serial && d.transport != f.pairing.USBSerial {
+			if d.usb != nil && (d.transport == "" || d.transport != f.pairing.Serial && d.transport != f.pairing.USBSerial) {
 				continue
 			}
 			c, err := f.match(ctx, d)
@@ -130,6 +130,17 @@ func (f *finder) find(ctx context.Context) (connection, string, error) {
 	// Only reconnect the saved address and leave unrelated transports alone.
 	if f.pairing.Address != "" && time.Since(f.lastConnect) >= 15*time.Second {
 		f.lastConnect = time.Now()
+		// Try the direct identity first. Asking a newly started server to
+		// connect first can trigger a second debugging prompt on the phone.
+		if shared == nil || HasDirectKey() {
+			c, err := f.match(ctx, device{transport: f.pairing.Address})
+			if c != nil {
+				return c, "Wi-Fi", nil
+			}
+			if errors.Is(err, errTrust) {
+				lastErr = err
+			}
+		}
 		if shared != nil {
 			reconnect, cancel := context.WithTimeout(ctx, 8*time.Second)
 			defer cancel()
@@ -143,14 +154,6 @@ func (f *finder) find(ctx context.Context) (connection, string, error) {
 					return c, "Wi-Fi", nil
 				}
 			}
-			return nil, "", lastErr
-		}
-		c, err := f.match(ctx, device{transport: f.pairing.Address})
-		if c != nil {
-			return c, "Wi-Fi", nil
-		}
-		if err != nil && errors.Is(err, errTrust) {
-			lastErr = err
 		}
 	}
 	return nil, "", lastErr
@@ -230,14 +233,28 @@ func session(ctx context.Context, transport connection, serial, link, url string
 		return false, err
 	}
 	startup.Stop()
-	send := func(line string) error {
-		// A stalled adb pipe must not prevent heartbeat checks forever.
-		timer := time.AfterFunc(15*time.Second, cancel)
-		defer timer.Stop()
-		_, err := io.WriteString(stream, line+"\n")
-		return err
-	}
+	send := func(line string) error { return writeLine(stream, line, cancel) }
 	return true, syncText(ctx, send, lines, url, limit, link)
+}
+
+// A direct link needs one round trip per packet. Limit time without
+// progress, so a slow but responsive phone can receive the largest clip.
+func writeLine(w io.Writer, line string, cancel context.CancelFunc) error {
+	data := []byte(line + "\n")
+	timer := time.AfterFunc(15*time.Second, cancel)
+	defer timer.Stop()
+	for len(data) > 0 {
+		n, err := w.Write(data[:min(len(data), writeChunk)])
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+		timer.Reset(15 * time.Second)
+	}
+	return nil
 }
 
 func awaitHelper(ctx context.Context, lines <-chan string) error {

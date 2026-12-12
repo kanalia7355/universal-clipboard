@@ -103,6 +103,7 @@ func upgrade(ctx context.Context, bin, current string, check bool) error {
 		return fmt.Errorf("replace %s: %w", bin, err)
 	}
 	fmt.Printf("Installed UClip %s at %s.\n", latest, bin)
+	warnSharedPairing()
 	if err := restartUpgradedServices(bin); err != nil {
 		return fmt.Errorf("upgrade installed, but restarting UClip failed: %w", err)
 	}

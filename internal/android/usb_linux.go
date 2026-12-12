@@ -113,7 +113,13 @@ type bulkTransfer struct {
 func (c *usbConn) bulk(endpoint uint32, data []byte) (int, error) {
 	// USBDEVFS_BULK = _IOWR('U',2,struct usbdevfs_bulktransfer).
 	const request = 0xc0005502 | unsafe.Sizeof(bulkTransfer{})<<16
-	t := bulkTransfer{endpoint, uint32(len(data)), 1000, unsafe.SliceData(data)}
+	// Stay within the daemon's three-second cancellation budget, but
+	// allow a multi-packet transfer longer than an idle header poll.
+	timeout := uint32(1000)
+	if len(data) > c.packetSize {
+		timeout = 2500
+	}
+	t := bulkTransfer{endpoint, uint32(len(data)), timeout, unsafe.SliceData(data)}
 	raw, err := c.file.SyscallConn()
 	if err != nil {
 		return 0, err
@@ -138,7 +144,9 @@ func (c *usbConn) Read(b []byte) (int, error) {
 		default:
 		}
 		n, err := c.bulk(c.in, b)
-		if err == unix.ETIMEDOUT || err == nil && n == 0 {
+		// A timeout after multiple packets may have consumed part of
+		// the payload. Reconnect instead of retrying a misaligned read.
+		if err == unix.ETIMEDOUT && len(b) <= c.packetSize || err == nil && n == 0 {
 			continue
 		}
 		return n, err

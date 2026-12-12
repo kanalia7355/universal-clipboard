@@ -119,6 +119,7 @@ WantedBy=default.target
 	if err := installUnit("uclip", unit, useIPhone); err != nil {
 		return err
 	}
+	warnSharedPairing()
 	if !hasPhone {
 		setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
 		return nil

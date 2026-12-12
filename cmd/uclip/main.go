@@ -452,6 +452,7 @@ func runDoctor(ctx context.Context, _ *cli.Command) error {
 	}
 
 	if runtime.GOOS == "linux" {
+		warnSharedPairing()
 		fmt.Println("[INFO] For iPhone or Android sync, check journalctl --user -u uclip -u uclip-iphone -n 20.")
 	}
 

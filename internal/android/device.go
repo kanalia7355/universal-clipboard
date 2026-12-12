@@ -67,6 +67,9 @@ func Pair(ctx context.Context, wifi bool) (Pairing, error) {
 		}
 	}
 
+	if phone.usb != nil && phone.transport == "" && !wifi {
+		return Pairing{}, errors.New("no USB serial available to identify the phone. Start a shared adb server and retry setup")
+	}
 	conn, err := phone.connect(ctx, true)
 	if err != nil {
 		return Pairing{}, err

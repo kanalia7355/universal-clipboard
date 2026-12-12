@@ -13,6 +13,7 @@ import (
 )
 
 const maxPacket = 64 << 10
+const writeChunk = 4096
 
 type packet struct {
 	command string
@@ -203,7 +204,7 @@ func (s *stream) Write(b []byte) (int, error) {
 	n := 0
 	for len(b) > 0 {
 		// Keep writes within Android shell pipe atomic-write limits.
-		size := min(len(b), 4096)
+		size := min(len(b), writeChunk)
 		if err := s.d.send("WRTE", s.local, s.remote, b[:size]); err != nil {
 			return n, err
 		}

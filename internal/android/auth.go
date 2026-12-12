@@ -17,12 +17,23 @@ import (
 	"github.com/narasaka/universal-clipboard/internal/config"
 )
 
-var errTrust = errors.New("Android authorization required. Connect by USB and run uclip setup --android")
+var errTrust = errors.New("Android authorization required. Start the adb server used for pairing or stop UClip and run uclip setup --android over USB with the server off")
+
+func keyPath() string {
+	return filepath.Join(filepath.Dir(config.DefaultPath()), "android.key")
+}
+
+// HasDirectKey reports whether direct USB setup created a UClip identity.
+// Only the phone can confirm whether it still trusts that identity.
+func HasDirectKey() bool {
+	st, err := os.Stat(keyPath())
+	return err == nil && st.Mode().IsRegular()
+}
 
 // Keep UClip's identity separate from Android Studio and platform-tools.
 // Only interactive USB setup can create a key or request phone approval.
 func hostKey(pair bool) (*rsa.PrivateKey, error) {
-	path := filepath.Join(filepath.Dir(config.DefaultPath()), "android.key")
+	path := keyPath()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		if !pair {

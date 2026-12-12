@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -162,4 +163,37 @@ func TestOversizeCopyDoesNotDropStream(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+type slowLink struct {
+	ctx   context.Context
+	delay time.Duration
+	data  strings.Builder
+}
+
+func (w *slowLink) Write(b []byte) (int, error) {
+	select {
+	case <-w.ctx.Done():
+		return 0, w.ctx.Err()
+	case <-time.After(w.delay):
+		return w.data.Write(b)
+	}
+}
+
+func TestWriteDeadlineTracksProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		w := &slowLink{ctx: ctx, delay: 300 * time.Millisecond}
+		line := "SET " + base64.StdEncoding.EncodeToString(make([]byte, maxTextBytes))
+		start := time.Now()
+		if err := writeLine(w, line, cancel); err != nil || w.data.String() != line+"\n" || time.Since(start) <= 15*time.Second {
+			t.Fatalf("slow transfer after %s: %v", time.Since(start), err)
+		}
+		w.delay = time.Minute
+		start = time.Now()
+		if err := writeLine(w, "PING", cancel); err == nil || time.Since(start) != 15*time.Second {
+			t.Fatalf("stalled transfer after %s: %v", time.Since(start), err)
+		}
+	})
 }
