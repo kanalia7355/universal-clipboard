@@ -14,7 +14,7 @@ Run setup as your normal user in a graphical session with systemd user services.
 sudo pacman -S --needed go wl-clipboard uv usbmuxd
 ```
 
-Connect **one unlocked iPhone by USB** using a data cable. Only pair with a computer you trust. Pairing grants access to device services beyond the clipboard, and copied text can reach your configured UClip peers.
+Only pair with a computer you trust. Pairing grants access to device services beyond the clipboard, and copied text can reach your configured UClip peers.
 
 ```bash
 go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
@@ -23,7 +23,7 @@ uclip setup --iphone --wifi
 
 Go's binary directory must be on your `PATH`. It defaults to `~/go/bin` unless you set `GOBIN` or `GOPATH`. **From a checkout**, you can replace both commands with `make install SETUP_FLAGS="--iphone --wifi"`. This installs to `~/.local/bin` by default.
 
-1. Tap **Trust** on the iPhone when prompted.
+1. Connect **one unlocked iPhone by USB** using a data cable. Setup waits up to two minutes and continues automatically. Tap **Trust** if prompted.
 2. If Developer Mode is off, UClip tries to reveal the switch. Enable **Settings → Privacy & Security → Developer Mode**, restart, unlock, and confirm. Press **Enter** in the terminal when the same phone is connected again.
 3. After setup finishes, unplug the phone for Wi-Fi sync. Keep both devices on the same network with Bonjour discovery available. The computer can use Ethernet.
 

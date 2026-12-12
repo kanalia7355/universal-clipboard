@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/narasaka/universal-clipboard/internal/clipboard"
 	"github.com/narasaka/universal-clipboard/internal/config"
@@ -17,7 +21,7 @@ import (
 
 func runSetup(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
-	phone := fs.Bool("iphone", false, "also set up iPhone sync (connect one unlocked iPhone via USB)")
+	phone := fs.Bool("iphone", false, "also set up iPhone sync (wait for an unlocked iPhone via USB)")
 	wifi := fs.Bool("wifi", false, "allow Wi-Fi as well as USB with --iphone")
 	reuse := fs.Bool("reuse", false, "update --iphone using the saved pairing without connecting a phone")
 	relay := fs.String("relay", "", "set up only the relay at host:port (e.g. :8377)")
@@ -195,9 +199,9 @@ func setupIPhone(wifi, reuse bool) (string, error) {
 		start += " --wifi"
 	}
 	if !reuse {
-		fmt.Println("Connect one unlocked iPhone by USB. Only trust a computer you control.")
-		if err := runCommand(python, args...); err != nil {
-			return "", fmt.Errorf("iPhone pairing failed: %w", err)
+		fmt.Println("Only pair with a computer you trust.")
+		if err := runPairing(python, args...); err != nil {
+			return "", err
 		}
 	}
 	if err := os.Rename(script, bridge); err != nil {
@@ -219,4 +223,29 @@ UMask=0077
 [Install]
 WantedBy=default.target
 `, nil
+}
+
+// Handle Ctrl+C here so setup can clean up its staging directory.
+func runPairing(python string, args ...string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	cmd := exec.CommandContext(ctx, python, args...)
+	// Ctrl+C reaches the whole foreground process group. Give Python time to
+	// clear the spinner without interrupting its cleanup a second time.
+	cmd.Cancel = nil
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return errors.New("iPhone pairing canceled")
+	}
+	// The helper already printed the actionable error.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return errors.New("iPhone pairing failed")
+	}
+	if err != nil {
+		return fmt.Errorf("start iPhone pairing: %w", err)
+	}
+	return nil
 }

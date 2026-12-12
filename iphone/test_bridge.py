@@ -1,3 +1,4 @@
+import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -123,11 +124,77 @@ class PairTests(unittest.IsolatedAsyncioTestCase):
         self.phone.set_enable_wifi_connections.assert_awaited_once_with(True)
         self.assertEqual(self.device.read_text(), "one\n")
 
+    async def test_waits_for_usb_even_if_wifi_is_visible(self):
+        network = SimpleNamespace(serial="two", connection_type="Network")
+        self.devices.side_effect = [
+            FileNotFoundError(),
+            [],
+            [network],
+            [network, self.usb],
+        ]
+        with (
+            patch("sys.stderr", new_callable=io.StringIO) as output,
+            patch.object(bridge.asyncio, "sleep") as sleep,
+            self.assertLogs(bridge.LOG, level="INFO") as logs,
+        ):
+            await bridge.pair(True)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(sum("Waiting" in line for line in logs.output), 1)
+        self.assertEqual(sleep.await_count, 3)
+        self.connect.assert_awaited_once_with(
+            serial="one", connection_type="USB", pair_timeout=120
+        )
+        self.phone.set_enable_wifi_connections.assert_awaited_once_with(True)
+
+    async def test_spinner_clears_on_usb_connection_and_cancel(self):
+        with (
+            patch("sys.stderr", new_callable=io.StringIO) as output,
+            patch.object(output, "isatty", return_value=True),
+            patch.dict(bridge.os.environ, TERM="xterm", NO_COLOR="1", COLUMNS="80"),
+            patch.object(bridge.asyncio, "sleep") as sleep,
+        ):
+            self.devices.side_effect = [[], [self.usb], []]
+            self.assertEqual(await bridge.wait_for_usb(), "one")
+            line = output.getvalue()
+            self.assertIn("⠋ Waiting", line)
+            self.assertIn("⠙ Waiting", line)
+            self.assertTrue(line.endswith("\r\033[K"))
+            self.assertEqual(self.devices.await_count, 2)
+
+            output.seek(0)
+            output.truncate()
+            sleep.side_effect = bridge.asyncio.CancelledError
+            with self.assertRaises(bridge.asyncio.CancelledError):
+                await bridge.wait_for_usb()
+            self.assertTrue(output.getvalue().endswith("\r\033[K"))
+
+    async def test_usb_wait_timeout_explains_what_to_check(self):
+        self.devices.return_value = []
+        with (
+            patch.object(bridge.asyncio, "sleep", side_effect=TimeoutError),
+            self.assertRaisesRegex(SystemExit, "USB data cable and usbmuxd"),
+        ):
+            await bridge.pair(True)
+        self.connect.assert_not_awaited()
+        self.assertFalse(self.device.exists())
+
+    async def test_cancel_while_waiting_preserves_saved_pairing(self):
+        self.device.write_text("saved\n")
+        self.devices.return_value = []
+        with (
+            patch.object(
+                bridge.asyncio, "sleep", side_effect=bridge.asyncio.CancelledError
+            ),
+            self.assertRaises(bridge.asyncio.CancelledError),
+        ):
+            await bridge.pair(True)
+        self.connect.assert_not_awaited()
+        self.assertEqual(self.device.read_text(), "saved\n")
+
     async def test_ambiguous_device_does_not_replace_pairing(self):
         self.device.write_text("saved\n")
-        for devices in [[], [self.usb, self.usb]]:
-            self.devices.return_value = devices
-            with self.assertRaisesRegex(SystemExit, "one unlocked iPhone"):
-                await bridge.pair(True)
+        self.devices.return_value = [self.usb, self.usb]
+        with self.assertRaisesRegex(SystemExit, "one unlocked iPhone"):
+            await bridge.pair(True)
         self.connect.assert_not_awaited()
         self.assertEqual(self.device.read_text(), "saved\n")

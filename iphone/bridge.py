@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -38,16 +39,54 @@ ORIGIN = "iPhone (CoreDevice)"
 LOG = logging.getLogger("uclip-iphone")
 
 
-async def pair(wifi):
+async def usb_serial():
+    # On Linux, plugging in the first phone can start usbmuxd itself.
     try:
         devices = [d for d in await usbmux.list_devices() if d.connection_type == "USB"]
     except (OSError, ConnectionFailedToUsbmuxdError):
-        devices = []
-    if len(devices) != 1:
+        return None
+    if len(devices) > 1:
+        raise SystemExit("Leave only one unlocked iPhone connected by USB and retry.")
+    return devices[0].serial if devices else None
+
+
+async def wait_for_usb():
+    serial = await usb_serial()
+    if serial:
+        return serial
+
+    message = "Waiting for an unlocked iPhone over USB (2 min, Ctrl+C to cancel)"
+    animate = sys.stderr.isatty() and os.getenv("TERM") != "dumb"
+    if not animate:
+        LOG.info(message)
+    try:
+        while not serial:
+            if animate:
+                # Animate in place while keeping USB discovery at one poll per second.
+                width = shutil.get_terminal_size().columns
+                label = message[: max(0, width - 3)]
+                for frame in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏":
+                    if not os.getenv("NO_COLOR"):
+                        frame = f"\033[36m{frame}\033[0m"
+                    print(f"\r{frame} {label}", end="", file=sys.stderr, flush=True)
+                    await asyncio.sleep(0.1)
+            else:
+                await asyncio.sleep(1)
+            serial = await usb_serial()
+        return serial
+    finally:
+        if animate:
+            print("\r\033[K", end="", file=sys.stderr, flush=True)
+
+
+async def pair(wifi):
+    try:
+        async with asyncio.timeout(120):
+            serial = await wait_for_usb()
+    except TimeoutError:
         raise SystemExit(
-            "Connect one unlocked iPhone via USB and check that usbmuxd is running."
-        )
-    serial = devices[0].serial
+            "No iPhone detected. Check the USB data cable and usbmuxd, then rerun setup."
+        ) from None
     LOG.info("Tap Trust on the iPhone if prompted.")
     if await pair_usb(serial, wifi):
         return
@@ -258,6 +297,8 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         asyncio.run(pair(args.wifi) if args.pair else run(args.wifi))
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
     except (PyMobileDevice3Exception, OSError, httpx.HTTPError, ExceptionGroup) as exc:
         # Never include clipboard payloads or device identifiers in the journal.
         while isinstance(exc, BaseExceptionGroup):
