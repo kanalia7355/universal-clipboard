@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -49,8 +50,12 @@ func command() *cli.Command {
 			{Name: "upgrade", Usage: "Install the latest stable UClip release using Go", Action: runUpgrade,
 				Flags: []cli.Flag{&cli.BoolFlag{Name: "check", Usage: "Check for a newer release without installing it"}},
 			},
-			{Name: "start", Usage: "Resume background sync without pairing again", Action: runService},
-			{Name: "stop", Usage: "Stop background sync until you start it or log in again", Action: runService},
+			{Name: "start", Usage: "Resume background sync without pairing again", Action: runService,
+				Flags: phoneFlags("resume only iPhone sync"),
+			},
+			{Name: "stop", Usage: "Stop background sync until you start it or log in again", Action: runService,
+				Flags: phoneFlags("pause only iPhone sync, also after login"),
+			},
 			{
 				Name: "up", Aliases: []string{"daemon", "run"}, Usage: "Run sync in the foreground (Ctrl+C to stop)", Action: runDaemon,
 				Flags: []cli.Flag{
@@ -184,6 +189,11 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 		engine.AddTransport(rt)
 		rt.Start(ctx)
 	}
+
+	// Phone bridges run inside this service and stop with it.
+	var phones sync.WaitGroup
+	defer phones.Wait()
+	startIPhone(ctx, cfg, logger, &phones)
 
 	logger.Printf("uclip %s started on %s (%s) mode=%s encrypted=%v",
 		usync.Version, cfg.DeviceName, runtime.GOOS, cfg.Mode, cipher != nil)
@@ -438,7 +448,7 @@ func runDoctor(ctx context.Context, _ *cli.Command) error {
 	}
 
 	if runtime.GOOS == "linux" {
-		fmt.Println("[INFO] For native iPhone sync over USB or local Wi-Fi, check journalctl --user -u uclip-iphone -n 20.")
+		fmt.Println("[INFO] For native iPhone sync over USB or local Wi-Fi, check journalctl --user -u uclip -n 20.")
 	}
 
 	disc := tailscale.NewDiscoverer()
