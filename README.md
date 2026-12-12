@@ -68,9 +68,9 @@ Starting with v0.3.0, run `uclip upgrade --check` to check for a newer stable re
 
 **Coming from an older version?** Rerun `go install github.com/narasaka/universal-clipboard/cmd/uclip@latest` first. Then run `uclip setup --iphone --reuse --wifi` to switch from the Python helper to the Go bridge without pairing again. Omit `--wifi` for USB only. Desktop-only users can run `uclip setup`. UClip leaves the previous Python environment untouched.
 
-**Upgrading from v0.3.0?** An upgrade keeps the separate iPhone service and its current state. Run `uclip setup` to move an enabled service into the desktop daemon and preserve its Wi-Fi setting. A disabled service stays disabled. To explicitly enable and migrate it, run `uclip setup --iphone --reuse --wifi` (omit `--wifi` for USB only).
+**Upgrading from v0.3.0?** An upgrade keeps the separate iPhone service and its current state. Run `uclip setup` to move an active, enabled service into the desktop daemon and preserve its Wi-Fi setting. A stopped or disabled service stays that way. To explicitly enable and migrate it, run `uclip setup --iphone --reuse --wifi` (omit `--wifi` for USB only).
 
-For foreground debugging, run `uclip stop`, then `uclip up --external-iphone`. In another terminal, run `uclip iphone` with `--wifi` if needed. Keep the daemon running while the bridge uses its local API. Custom `--config` paths and `--listen` overrides skip the built-in phone bridge.
+For foreground debugging, run `uclip stop`, then `uclip up --external-iphone`. In another terminal, run `uclip iphone` with `--wifi` if needed. Keep the daemon running while the bridge uses its local API. Custom `--config` paths, `--port` and `--listen` overrides skip the built-in phone bridge.
 
 ### Troubleshooting
 

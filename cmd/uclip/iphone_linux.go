@@ -36,6 +36,18 @@ func hasLegacyIPhoneUnit() bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+func loadIPhoneSettings() (iphoneSettings, error) {
+	var settings iphoneSettings
+	data, err := os.ReadFile(iphoneSettingsPath())
+	if err != nil {
+		return settings, err
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return settings, err
+	}
+	return settings, nil
+}
+
 // startIPhone runs iPhone sync inside the daemon when an iPhone is paired,
 // retrying whenever the bridge stops, as the separate service used to.
 func startIPhone(ctx context.Context, cfg *config.Config, logger *log.Logger, wg *sync.WaitGroup) {
@@ -51,13 +63,9 @@ func startIPhone(ctx context.Context, cfg *config.Config, logger *log.Logger, wg
 		return
 	}
 	// A saved UDID alone may belong to a disabled pre-migration install.
-	data, err := os.ReadFile(iphoneSettingsPath())
-	if errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	var settings iphoneSettings
-	if err != nil || json.Unmarshal(data, &settings) != nil {
-		logger.Printf("iphone: cannot read %s. Rerun uclip setup --iphone --reuse", iphoneSettingsPath())
+	settings, err := loadIPhoneSettings()
+	if err != nil {
+		logger.Printf("iphone: cannot read %s. Run uclip setup --iphone --reuse (add --wifi if needed)", iphoneSettingsPath())
 		return
 	}
 	startBridge(ctx, wg, logger, "iphone", func() error {
@@ -75,7 +83,9 @@ func startBridge(ctx context.Context, wg *sync.WaitGroup, logger *log.Logger, na
 			if ctx.Err() != nil {
 				return
 			}
-			logger.Printf("%s: sync interrupted: %v", name, err)
+			if err != nil {
+				logger.Printf("%s: sync interrupted: %v", name, err)
+			}
 			select {
 			case <-ctx.Done():
 				return

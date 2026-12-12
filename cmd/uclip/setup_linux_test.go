@@ -268,12 +268,24 @@ func TestUpgradeLeavesOtherPhoneServiceAlone(t *testing.T) {
 
 func TestPauseIPhone(t *testing.T) {
 	home := setupHome(t)
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(iphoneSettingsPath(), []byte(`{"wifi":true}`)); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(home, "config/uclip/config.json")
-	if err := installFile(path, []byte(`{"custom":"keep","device_id":"unchanged"}`)); err != nil {
+	if err := os.Symlink(filepath.Join(home, "settings.json"), path); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(filepath.Join(home, "settings.json"), []byte(`{"custom":"keep","device_id":"unchanged"}`)); err != nil {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"stop", "start"} {
 		if err := runCLI(action, "--iphone"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Readlink(path); err != nil {
 			t.Fatal(err)
 		}
 		got, err := os.ReadFile(path)
@@ -303,5 +315,24 @@ func TestFailedSetupKeepsLegacyUnit(t *testing.T) {
 	}
 	if !hasLegacyIPhoneUnit() {
 		t.Fatal("setup removed the previous service before enabling its replacement")
+	}
+}
+
+func TestIPhoneControlsRequireSetup(t *testing.T) {
+	home := setupHome(t)
+	for _, paired := range []bool{false, true} {
+		if paired {
+			if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, action := range []string{"start", "stop"} {
+			if err := runCLI(action, "--iphone"); err == nil || !strings.Contains(err.Error(), "uclip setup --iphone") {
+				t.Fatalf("missing setup hint: %v", err)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "calls")); !os.IsNotExist(err) {
+		t.Fatal("unpaired start changed service state")
 	}
 }

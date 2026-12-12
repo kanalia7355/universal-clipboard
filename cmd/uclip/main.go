@@ -194,10 +194,16 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 	var phones sync.WaitGroup
 	defer func() {
 		cancel()
-		phones.Wait()
+		done := make(chan struct{})
+		go func() { phones.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			logger.Print("timed out stopping phone sync")
+		}
 	}()
 	// Pairings belong to the default profile and use its local HTTP listener.
-	if c.String("config") == config.DefaultPath() && c.String("listen") == "" {
+	if c.String("config") == config.DefaultPath() && c.String("listen") == "" && c.Int("port") == 0 {
 		if !c.Bool("external-iphone") {
 			startIPhone(ctx, cfg, logger, &phones)
 		}
@@ -456,7 +462,7 @@ func runDoctor(ctx context.Context, _ *cli.Command) error {
 	}
 
 	if runtime.GOOS == "linux" {
-		fmt.Println("[INFO] For native iPhone sync over USB or local Wi-Fi, check journalctl --user -u uclip -n 20.")
+		fmt.Println("[INFO] For iPhone sync, check journalctl --user -u uclip -u uclip-iphone -n 20.")
 	}
 
 	disc := tailscale.NewDiscoverer()

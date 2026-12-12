@@ -85,13 +85,14 @@ PartOf=graphical-session.target
 ExecStart=:` + unitArg(bin) + ` up
 Restart=always
 RestartSec=2
+TimeoutStopSec=8
 ` + unitEnv("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME") + `
 [Install]
 WantedBy=default.target
 `
 	if phone {
 		if !cfg.IPhoneEnabled {
-			return fmt.Errorf("set iphone_enabled to true in %s to use the iPhone helper", config.DefaultPath())
+			return errors.New("iPhone sync is paused. Run uclip start --iphone before setup, or set iphone_enabled to true in config.json for a new pairing")
 		}
 		if err := setupIPhone(ctx, wifi, reuse); err != nil {
 			return err
@@ -261,7 +262,7 @@ func runIPhone(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 	if !cfg.IPhoneEnabled {
-		return errors.New("iPhone sync is disabled in config.json")
+		return errors.New("iPhone sync is paused. Run uclip start --iphone to resume")
 	}
 	return iphone.Run(ctx, id, c.Bool("wifi"), cfg.Port, cfg.MaxPayloadBytes())
 }
@@ -304,12 +305,22 @@ func setPhoneSync(action string) error {
 	if hasLegacyIPhoneUnit() {
 		return errors.New("run uclip setup --iphone --reuse (add --wifi if you use it) to migrate the separate iPhone service first")
 	}
+	if _, err := savedPhone(); err != nil {
+		return errors.New("no paired iPhone. Run uclip setup --iphone")
+	}
+	if _, err := loadIPhoneSettings(); err != nil {
+		return errors.New("missing or invalid iPhone settings. Run uclip setup --iphone --reuse (add --wifi if needed)")
+	}
 	serviceErr := checkService()
 	if serviceErr != nil && !errors.Is(serviceErr, errNoService) {
 		return serviceErr
 	}
 	path := config.DefaultPath()
 	if _, err := config.Load(path); err != nil {
+		return err
+	}
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
 		return err
 	}
 	data, err := os.ReadFile(path)
@@ -370,6 +381,9 @@ func removeIPhoneUnit(explicit bool) error {
 		if exec.Command("systemctl", "--user", "is-enabled", "--quiet", "uclip-iphone.service").Run() != nil {
 			return nil
 		}
+		if exec.Command("systemctl", "--user", "is-active", "--quiet", "uclip-iphone.service").Run() != nil {
+			return nil
+		}
 		if _, err := savedPhone(); err != nil {
 			return nil
 		}
@@ -384,7 +398,10 @@ func removeIPhoneUnit(explicit bool) error {
 	if err := runCommand("systemctl", "--user", "disable", "--now", "--quiet", "uclip-iphone.service"); err != nil {
 		return err
 	}
-	return os.Remove(unit)
+	if err := os.Remove(unit); err != nil {
+		return err
+	}
+	return runCommand("systemctl", "--user", "daemon-reload")
 }
 
 // Recognize the two ExecStart forms written by v0.3.0.
