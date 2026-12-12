@@ -6,6 +6,7 @@ require (
 	github.com/danielpaulus/go-ios v1.3.2
 	github.com/google/uuid v1.1.2
 	github.com/grandcat/zeroconf v1.0.0
+	github.com/jezek/xgb v1.3.1
 	github.com/urfave/cli/v3 v3.15.0
 	golang.design/x/clipboard v0.11.0
 	golang.org/x/mod v0.35.0

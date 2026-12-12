@@ -16,11 +16,24 @@ import (
 	"github.com/narasaka/universal-clipboard/internal/protocol"
 )
 
-type linuxBackend struct{ opts Options }
+type linuxBackend struct {
+	opts Options
+	x11  *xOwner
+}
 
 func New(opts Options) (Backend, error) {
-	if err := native.Init(); err != nil {
-		return nil, fmt.Errorf("connect to Wayland data-control or X11: %w", err)
+	var owner *xOwner
+	if hasDataControl() {
+		if err := native.Init(); err != nil {
+			return nil, err
+		}
+	} else {
+		s, err := openSelection()
+		if err != nil {
+			return nil, fmt.Errorf("connect to Wayland data-control or X11: %w", err)
+		}
+		s.Close()
+		owner = &xOwner{}
 	}
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = protocol.DefaultMaxPayloadBytes
@@ -28,11 +41,22 @@ func New(opts Options) (Backend, error) {
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = 300 * time.Millisecond
 	}
-	return &linuxBackend{opts: opts}, nil
+	return &linuxBackend{opts: opts, x11: owner}, nil
 }
 
-func (b *linuxBackend) Name() string { return "linux (native Wayland/X11)" }
-func (b *linuxBackend) Close() error { return nil }
+func (b *linuxBackend) Name() string {
+	if b.x11 != nil {
+		return "linux (native X11)"
+	}
+	return "linux (native Wayland)"
+}
+
+func (b *linuxBackend) Close() error {
+	if b.x11 != nil {
+		b.x11.close()
+	}
+	return nil
+}
 
 var imageTypes = []string{"image/gif", "image/png", "image/jpeg", "image/webp"}
 
@@ -51,8 +75,9 @@ func (b *linuxBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error
 func (b *linuxBackend) read(ctx context.Context) (*protocol.ClipboardItem, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	// X11 format enumeration omits non-MIME targets, including the
-	// password-manager marker. Check the selection itself before reading.
+	if b.x11 != nil {
+		return b.readX11(ctx)
+	}
 	if sensitive, err := native.Sensitive(ctx); err != nil || sensitive {
 		return nil, err
 	}
@@ -63,24 +88,42 @@ func (b *linuxBackend) read(ctx context.Context) (*protocol.ClipboardItem, error
 	offered := make(map[string]native.Format, len(formats))
 	for _, f := range formats {
 		name := strings.ToLower(f.MIME())
-		switch name {
-		case "x-kde-passwordmanagerhint", "org.nspasteboard.concealedtype", "org.nspasteboard.transienttype":
+		if sensitiveFormat(name) {
 			return nil, nil
 		}
 		offered[name] = f
 	}
-	var skip error
-	read := func(mime string, limit int) []byte {
+	return b.selected(func(mime string, limit int) ([]byte, error) {
 		f, ok := offered[mime]
 		if !ok {
+			return nil, nil
+		}
+		return native.Read(ctx, f)
+	})
+}
+
+func sensitiveFormat(name string) bool {
+	switch name {
+	case "x-kde-passwordmanagerhint", "org.nspasteboard.concealedtype", "org.nspasteboard.transienttype":
+		return true
+	}
+	return false
+}
+
+func (b *linuxBackend) selected(fetch func(string, int) ([]byte, error)) (*protocol.ClipboardItem, error) {
+	var skip error
+	read := func(mime string, limit int) []byte {
+		// Don't request an oversized selection again under another alias.
+		if errors.Is(skip, errSelectionTooLarge) {
 			return nil
 		}
-		data, err := native.Read(ctx, f)
-		if len(data) > limit {
+		data, err := fetch(mime, limit)
+		if len(data) > limit || errors.Is(err, errSelectionTooLarge) {
 			skip = errSelectionTooLarge
 			return nil
 		}
 		if err != nil {
+			skip = err
 			return nil
 		}
 		return data
@@ -99,7 +142,7 @@ func (b *linuxBackend) read(ctx context.Context) (*protocol.ClipboardItem, error
 			}
 		}
 	}
-	for _, mime := range []string{"text/plain;charset=utf-8", "text/plain", "utf8_string", "string", "text"} {
+	for _, mime := range []string{"utf8_string", "text/plain;charset=utf-8", "text/plain", "string", "text"} {
 		if data := read(mime, b.opts.MaxBytes); len(data) > 0 {
 			return &protocol.ClipboardItem{Kind: protocol.KindText, MIMEType: "text/plain;charset=utf-8", Data: data, HTML: string(read("text/html", 1<<20))}, nil
 		}
@@ -114,6 +157,9 @@ func (b *linuxBackend) Write(ctx context.Context, item *protocol.ClipboardItem) 
 	var err error
 	switch item.Kind {
 	case protocol.KindText:
+		if b.x11 != nil {
+			return b.x11.publish([]string{"UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING", "TEXT"}, item.Data)
+		}
 		_, err = native.Write(ctx, native.FmtText, item.Data)
 	case protocol.KindImage:
 		mime := item.MIMEType
@@ -123,11 +169,17 @@ func (b *linuxBackend) Write(ctx context.Context, item *protocol.ClipboardItem) 
 		if mime == "" {
 			mime = "image/png"
 		}
+		if b.x11 != nil {
+			return b.x11.publish([]string{mime}, item.Data)
+		}
 		_, err = native.Write(ctx, native.Register(mime), item.Data)
 	case protocol.KindFile:
 		path, e := SaveReceivedFile(b.opts.CacheDir, item.Filename, item.Data)
 		if e != nil {
 			return e
+		}
+		if b.x11 != nil {
+			return b.x11.publish([]string{"text/uri-list"}, []byte(FormatFileURI(path)))
 		}
 		_, err = native.WriteFiles(ctx, []string{path})
 	default:
@@ -143,7 +195,7 @@ func (b *linuxBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
 	ch := make(chan ChangeEvent, 1)
 	go func() {
 		defer close(ch)
-		if os.Getenv("WAYLAND_DISPLAY") == "" {
+		if b.x11 != nil {
 			b.poll(ctx, ch)
 			return
 		}
@@ -188,8 +240,7 @@ func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
 			return
 		case <-time.After(delay):
 			item, err := b.read(ctx)
-			// The native reader returns a complete representation. Avoid
-			// repeatedly materializing an oversized selection at full speed.
+			// Give oversized selections a slower polling interval.
 			if errors.Is(err, errSelectionTooLarge) {
 				delay = max(b.opts.PollInterval, 2*time.Second)
 				continue

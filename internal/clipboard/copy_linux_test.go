@@ -2,6 +2,7 @@ package clipboard
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	native "golang.design/x/clipboard"
+
+	"github.com/narasaka/universal-clipboard/internal/protocol"
 )
 
 func TestCopyRequiresPrivateRuntimeDir(t *testing.T) {
@@ -100,5 +103,24 @@ func TestNativeX11Copy(t *testing.T) {
 	}
 	if item, err := backend.(*linuxBackend).read(ctx); item != nil || !errors.Is(err, errSelectionTooLarge) {
 		t.Fatalf("oversize item should throttle polling, got item=%t, err=%v", item != nil, err)
+	}
+	// An XWayland session without a data-control manager must use the
+	// same INCR path as an X11-only session.
+	t.Setenv("WAYLAND_DISPLAY", "missing-compositor")
+	owner, err := New(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	data := bytes.Repeat([]byte("large clipboard 🌍\n"), 18000)
+	if err := owner.Write(ctx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: data}); err != nil {
+		t.Fatal(err)
+	}
+	if item, err := backend.Read(ctx); err != nil || item != nil {
+		t.Fatalf("large INCR header treated as data: item=%t, err=%v", item != nil, err)
+	}
+	got, err := owner.Read(ctx)
+	if err != nil || got == nil || !bytes.Equal(got.Data, data) {
+		t.Fatalf("large X11 clipboard transfer failed (%d bytes): %v", len(data), err)
 	}
 }
