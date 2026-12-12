@@ -7,6 +7,23 @@ import (
 	"path/filepath"
 )
 
+func successTitle(message string) string {
+	title := "✓ " + message
+	if info, err := os.Stdout.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 &&
+		os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" {
+		title = "\033[1;32m" + title + "\033[0m"
+	}
+	return title
+}
+
+func setupComplete(message string, commands ...string) {
+	fmt.Printf("\n%s\n  %s\n\n", successTitle("UClip setup complete"), message)
+	for _, command := range commands {
+		fmt.Println("  " + command)
+	}
+	fmt.Println()
+}
+
 func runCommand(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

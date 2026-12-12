@@ -58,6 +58,6 @@ func runSetup(args []string) error {
 	if err := runCommand("launchctl", "bootstrap", domain, path); err != nil {
 		return err
 	}
-	fmt.Println("Check desktop sync with uclip status.")
+	setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
 	return nil
 }

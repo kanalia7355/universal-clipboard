@@ -42,7 +42,7 @@ func runSetup(args []string) error {
 		if _, err := net.ResolveTCPAddr("tcp", *relay); err != nil {
 			return fmt.Errorf("relay address: %w", err)
 		}
-		return installUnits(map[string]string{
+		if err := installUnits(map[string]string{
 			"uclip-relay": `[Unit]
 Description=UClip encrypted clipboard relay
 After=network-online.target
@@ -55,7 +55,11 @@ RestartSec=2
 [Install]
 WantedBy=default.target
 `,
-		})
+		}); err != nil {
+			return err
+		}
+		setupComplete("Relay configured on "+*relay+".", "Status  systemctl --user status uclip-relay")
+		return nil
 	}
 	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") == "" {
 		return fmt.Errorf("run uclip setup in your Wayland or X11 session")
@@ -98,13 +102,18 @@ WantedBy=default.target
 	if err := installUnits(units); err != nil {
 		return err
 	}
-	fmt.Println("Check desktop sync with uclip status.")
-	if *phone {
-		if *wifi && !*reuse {
-			fmt.Println("You can unplug the iPhone now. Keep both devices on the same network.")
-		}
-		fmt.Println("Follow the iPhone connection with journalctl --user -u uclip-iphone -f")
+	if !*phone {
+		setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
+		return nil
 	}
+	message := "Keep your iPhone connected by USB to sync."
+	if *wifi {
+		message = "Keep both devices on the same network for Wi-Fi sync."
+		if !*reuse {
+			message = "You can unplug your iPhone now. Keep both devices on the same network."
+		}
+	}
+	setupComplete(message, "Status       uclip status", "iPhone logs  journalctl --user -u uclip-iphone -f")
 	return nil
 }
 
@@ -140,12 +149,10 @@ func installUnits(units map[string]string) error {
 	if err := runCommand("systemctl", "--user", "daemon-reload"); err != nil {
 		return err
 	}
-	for _, action := range []string{"enable", "restart"} {
-		if err := runCommand("systemctl", append([]string{"--user", action}, names...)...); err != nil {
-			return err
-		}
+	if err := runCommand("systemctl", append([]string{"--user", "enable", "--quiet"}, names...)...); err != nil {
+		return err
 	}
-	return nil
+	return runCommand("systemctl", append([]string{"--user", "restart"}, names...)...)
 }
 
 func setupIPhone(wifi, reuse bool) (string, error) {
@@ -180,7 +187,7 @@ func setupIPhone(wifi, reuse bool) (string, error) {
 	if err := os.WriteFile(requirements, iphone.Requirements, 0600); err != nil {
 		return "", err
 	}
-	fmt.Println("Preparing the iPhone helper with uv...")
+	fmt.Println("Preparing the iPhone helper...")
 	if _, err := os.Stat(python); os.IsNotExist(err) {
 		if err := runCommand("uv", "venv", "--quiet", "--python", "3.13", venv); err != nil {
 			return "", err
