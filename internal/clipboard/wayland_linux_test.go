@@ -154,7 +154,7 @@ func TestWaylandWatchSkipsInitialAndPrimary(t *testing.T) {
 	c, source := controlPair(t)
 	ch := make(chan ChangeEvent, 4)
 	done := make(chan error, 1)
-	go func() { done <- c.watch(ch) }()
+	go func() { done <- c.watch(ch, false) }()
 	var req [3]uint32
 	if err := binary.Read(source, binary.NativeEndian, &req); err != nil || req != [3]uint32{wlDisplay, 12 << 16, wlReady} {
 		t.Fatal("no sync request")
@@ -168,5 +168,96 @@ func TestWaylandWatchSkipsInitialAndPrimary(t *testing.T) {
 	}
 	if err := <-done; err != io.EOF || len(ch) != 1 {
 		t.Fatalf("watch sent %d notifications, err %v", len(ch), err)
+	}
+}
+
+func TestWaylandWatchRechecksClipboardOnReconnect(t *testing.T) {
+	c, server := controlPair(t)
+	for _, ev := range []struct{ id, op, arg uint32 }{
+		{wlDevice, 1, 20}, {wlDevice, 3, 21}, {wlReady, 0, 0}, {wlDevice, 2, 0},
+	} {
+		if err := server.request(ev.id, ev.op, wlWords(ev.arg), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ch := make(chan ChangeEvent, 2)
+	if err := c.watch(ch, true); err != io.EOF || len(ch) != 1 {
+		t.Fatalf("reconnect sent %d notifications, err %v", len(ch), err)
+	}
+}
+
+func TestWaylandPublicationCancellationAndRecovery(t *testing.T) {
+	l := testWaylandSocket(t)
+	var owner wlOwner
+	defer owner.close()
+	for _, stall := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- owner.publish(ctx, []string{"text/plain"}, []byte("paste")) }()
+		l.SetDeadline(time.Now().Add(2 * time.Second))
+		raw, err := l.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		server := wlControl{raw}
+		server.SetDeadline(time.Now().Add(2 * time.Second))
+		for i, name := range []string{"wl_seat", "ext_data_control_manager_v1"} {
+			body := append(wlWords(uint32(i+10)), wlString(name)...)
+			if err := server.request(wlRegistry, 0, append(body, wlWords(1)...), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := server.request(wlSync, 0, wlWords(0), nil); err != nil {
+			t.Fatal(err)
+		}
+		// Consume the writer's requests up to the publication barrier.
+		for {
+			var h [2]uint32
+			if err := binary.Read(server, binary.NativeEndian, &h); err != nil {
+				t.Fatal(err)
+			}
+			body := make([]byte, int(h[1]>>16)-8)
+			if _, err := io.ReadFull(server, body); err != nil {
+				t.Fatal(err)
+			}
+			if h[0] == wlDisplay && uint16(h[1]) == 0 && binary.NativeEndian.Uint32(body) == wlPublished {
+				break
+			}
+		}
+		if stall {
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("writer stuck awaiting compositor acknowledgement")
+			}
+			continue
+		}
+		if err := server.request(wlPublished, 0, wlWords(0), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		cancel() // A completed copy must outlive the client.
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		r.SetReadDeadline(time.Now().Add(time.Second))
+		err = server.request(wlWriterSource, 0, wlString("text/plain"), w)
+		w.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := io.ReadAll(r); err != nil || string(b) != "paste" {
+			t.Fatalf("paste: %q %v", b, err)
+		}
 	}
 }

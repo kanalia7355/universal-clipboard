@@ -11,14 +11,13 @@ import (
 	"syscall"
 	"time"
 
-	native "golang.design/x/clipboard"
-
 	"github.com/narasaka/universal-clipboard/internal/protocol"
 )
 
 type linuxBackend struct {
 	opts Options
 	x11  *xOwner
+	wl   wlOwner
 }
 
 func New(opts Options) (Backend, error) {
@@ -30,25 +29,18 @@ func New(opts Options) (Backend, error) {
 		err = withWayland(context.Background(), func(wlControl) error { return nil })
 	}
 	var owner *xOwner
-	initDisplay := native.Init
 	staleSocket := errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 	if errors.Is(err, errNoDataControl) || (staleSocket && os.Getenv("DISPLAY") != "") {
-		owner = &xOwner{opening: make(chan struct{}, 1)}
-		initDisplay = probeX11
-	} else if err != nil {
-		return nil, fmt.Errorf("probe Wayland data-control: %w", err)
-	}
-	// Both libraries perform a blocking handshake without a context.
-	// Bound startup so the service can retry if the display is stuck.
-	done := make(chan error, 1)
-	go func() { done <- initDisplay() }()
-	select {
-	case err := <-done:
+		owner = &xOwner{}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		s, err := openSelection(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("connect to Wayland data-control or X11: %w", err)
 		}
-	case <-time.After(3 * time.Second):
-		return nil, fmt.Errorf("connect to display: %w", context.DeadlineExceeded)
+		s.Close()
+	} else if err != nil {
+		return nil, fmt.Errorf("probe Wayland data-control: %w", err)
 	}
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = protocol.DefaultMaxPayloadBytes
@@ -69,6 +61,8 @@ func (b *linuxBackend) Name() string {
 func (b *linuxBackend) Close() error {
 	if b.x11 != nil {
 		b.x11.close()
+	} else {
+		b.wl.close()
 	}
 	return nil
 }
@@ -152,38 +146,33 @@ func (b *linuxBackend) Write(ctx context.Context, item *protocol.ClipboardItem) 
 	if item == nil {
 		return nil
 	}
-	var err error
+	data := item.Data
+	var mimes []string
 	switch item.Kind {
 	case protocol.KindText:
-		if b.x11 != nil {
-			return b.x11.publish(ctx, []string{"UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING", "TEXT"}, item.Data)
-		}
-		_, err = native.Write(ctx, native.FmtText, item.Data)
+		mimes = []string{"UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING", "TEXT"}
 	case protocol.KindImage:
 		mime := item.MIMEType
 		if mime == "" {
-			mime = GuessImageMIME("", item.Data)
+			mime = GuessImageMIME("", data)
 		}
 		if mime == "" {
 			mime = "image/png"
 		}
-		if b.x11 != nil {
-			return b.x11.publish(ctx, []string{mime}, item.Data)
-		}
-		_, err = native.Write(ctx, native.Register(mime), item.Data)
+		mimes = []string{mime}
 	case protocol.KindFile:
-		path, e := SaveReceivedFile(b.opts.CacheDir, item.Filename, item.Data)
-		if e != nil {
-			return e
+		path, err := SaveReceivedFile(b.opts.CacheDir, item.Filename, data)
+		if err != nil {
+			return err
 		}
-		if b.x11 != nil {
-			return b.x11.publish(ctx, []string{"text/uri-list"}, []byte(FormatFileURI(path)))
-		}
-		_, err = native.WriteFiles(ctx, []string{path})
+		mimes, data = []string{"text/uri-list"}, []byte(FormatFileURI(path))
 	default:
 		return fmt.Errorf("unsupported clipboard kind: %s", item.Kind)
 	}
-	return err
+	if b.x11 != nil {
+		return b.x11.publish(ctx, mimes, data)
+	}
+	return b.wl.publish(ctx, mimes, data)
 }
 
 func (b *linuxBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {

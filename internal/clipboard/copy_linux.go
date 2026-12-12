@@ -3,6 +3,7 @@ package clipboard
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"os"
@@ -59,9 +60,14 @@ func (b *linuxBackend) serveCopy(ctx context.Context) {
 			return
 		}
 		conn.SetDeadline(time.Now().Add(4 * time.Second))
-		data, err := protocol.ReadLimited(conn, b.opts.MaxBytes)
-		if err == nil && len(data) > 0 && b.Write(ctx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: data}) == nil {
-			conn.Write([]byte("OK"))
+		// Distinguish an intentional empty copy from a probe or a client
+		// that disconnected halfway through sending its text.
+		var size uint64
+		if binary.Read(conn, binary.BigEndian, &size) == nil && size <= uint64(b.opts.MaxBytes) {
+			data, err := protocol.ReadLimited(conn, b.opts.MaxBytes)
+			if err == nil && uint64(len(data)) == size && b.Write(ctx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: data}) == nil {
+				conn.Write([]byte("OK"))
+			}
 		}
 		conn.Close()
 	}
@@ -70,25 +76,24 @@ func (b *linuxBackend) serveCopy(ctx context.Context) {
 // CopyText also works without a daemon if a standalone clipboard utility
 // is installed. Only this short-lived CLI command uses that fallback.
 func CopyText(ctx context.Context, data []byte) error {
-	if path := copySocket(); path != "" && len(data) > 0 {
-		c, err := net.DialTimeout("unix", path, time.Second)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if path := copySocket(); path != "" {
+		c, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", path)
 		if err == nil {
 			defer c.Close()
+			stop := context.AfterFunc(ctx, func() { c.Close() })
+			defer stop()
 			c.SetDeadline(time.Now().Add(5 * time.Second))
-			if _, err := c.Write(data); err != nil {
-				return err
+			err = sendCopy(c.(*net.UnixConn), data)
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if err := c.(*net.UnixConn).CloseWrite(); err != nil {
-				return err
-			}
-			resp, err := protocol.ReadLimited(c, 2)
-			if err != nil {
-				return err
-			}
-			if string(resp) != "OK" {
-				return errors.New("daemon could not set clipboard")
-			}
-			return nil
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
 	cmd := exec.CommandContext(ctx, "wl-copy", "--type", "text/plain;charset=utf-8")
@@ -100,4 +105,24 @@ func CopyText(ctx context.Context, data []byte) error {
 	}
 	cmd.Stdin = bytes.NewReader(data)
 	return cmd.Run()
+}
+
+func sendCopy(c *net.UnixConn, data []byte) error {
+	if err := binary.Write(c, binary.BigEndian, uint64(len(data))); err != nil {
+		return err
+	}
+	if _, err := c.Write(data); err != nil {
+		return err
+	}
+	if err := c.CloseWrite(); err != nil {
+		return err
+	}
+	resp, err := protocol.ReadLimited(c, 2)
+	if err != nil {
+		return err
+	}
+	if string(resp) != "OK" {
+		return errors.New("daemon could not set clipboard")
+	}
+	return nil
 }

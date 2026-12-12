@@ -78,6 +78,10 @@ func (c wlControl) request(id, op uint32, body []byte, fd *os.File) error {
 }
 
 func (c wlControl) event() (uint32, uint16, []byte, error) {
+	return readEvent(c)
+}
+
+func readEvent(c io.Reader) (uint32, uint16, []byte, error) {
 	var h [2]uint32
 	if err := binary.Read(c, binary.NativeEndian, &h); err != nil {
 		return 0, 0, nil, err
@@ -138,22 +142,29 @@ func (c wlControl) bind() error {
 	return c.request(wlManager, 1, wlWords(wlDevice, wlSeat), nil)
 }
 
-func withWayland(ctx context.Context, fn func(wlControl) error) error {
+func dialWayland(ctx context.Context) (wlControl, error) {
 	path := os.Getenv("WAYLAND_DISPLAY")
 	if path == "" {
-		return os.ErrNotExist
+		return wlControl{}, os.ErrNotExist
 	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), path)
 	}
 	raw, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", path)
 	if err != nil {
+		return wlControl{}, err
+	}
+	return wlControl{raw.(*net.UnixConn)}, nil
+}
+
+func withWayland(ctx context.Context, fn func(wlControl) error) error {
+	c, err := dialWayland(ctx)
+	if err != nil {
 		return err
 	}
-	defer raw.Close()
-	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	c := wlControl{raw.(*net.UnixConn)}
 	c.SetDeadline(time.Now().Add(time.Second))
 	if err := c.bind(); err != nil {
 		return err
@@ -249,17 +260,26 @@ func (b *linuxBackend) readWayland(ctx context.Context) (*protocol.ClipboardItem
 // The engine seeds the initial selection separately. Use a sync barrier
 // to ignore the initial offer even if seeding timed out. An empty clipboard
 // may have no initial offer, so simply skipping the first copy loses data.
-func (c wlControl) watch(ch chan<- ChangeEvent) error {
+func (c wlControl) watch(ch chan<- ChangeEvent, reconnect bool) error {
 	if err := c.request(wlDisplay, 0, wlWords(wlReady), nil); err != nil {
 		return err
 	}
-	ready := false
+	notify := func() {
+		select {
+		case ch <- ChangeEvent{}:
+		default:
+		}
+	}
+	ready, selected := false, false
 	for {
 		id, op, body, err := c.event()
 		if err != nil {
 			return err
 		}
 		if id == wlReady {
+			if reconnect && selected {
+				notify()
+			}
 			ready = true
 			continue
 		}
@@ -273,6 +293,9 @@ func (c wlControl) watch(ch chan<- ChangeEvent) error {
 			continue
 		}
 		offer := binary.NativeEndian.Uint32(body)
+		if op == 1 {
+			selected = offer != 0
+		}
 		if offer == 0 {
 			continue
 		}
@@ -280,17 +303,16 @@ func (c wlControl) watch(ch chan<- ChangeEvent) error {
 			return err
 		}
 		if ready && op == 1 {
-			select {
-			case ch <- ChangeEvent{}:
-			default:
-			}
+			notify()
 		}
 	}
 }
 
 func watchWayland(ctx context.Context, ch chan<- ChangeEvent) {
+	reconnect := false
 	for ctx.Err() == nil {
-		withWayland(ctx, func(c wlControl) error { return c.watch(ch) })
+		withWayland(ctx, func(c wlControl) error { return c.watch(ch, reconnect) })
+		reconnect = true
 		select {
 		case <-ctx.Done():
 			return

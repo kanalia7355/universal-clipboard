@@ -9,6 +9,7 @@ require (
 	github.com/jezek/xgb v1.3.1
 	github.com/urfave/cli/v3 v3.15.0
 	golang.design/x/clipboard v0.11.0
+	golang.design/x/x11 v0.2.0
 	golang.org/x/mod v0.35.0
 	golang.org/x/net v0.55.0
 	golang.org/x/sys v0.45.0
@@ -24,7 +25,6 @@ require (
 	github.com/google/btree v1.1.2 // indirect
 	github.com/miekg/dns v1.1.57 // indirect
 	go.mozilla.org/pkcs7 v0.9.0 // indirect
-	golang.design/x/x11 v0.2.0 // indirect
 	golang.org/x/crypto v0.52.0 // indirect
 	golang.org/x/exp/shiny v0.0.0-20250606033433-dcc06ee1d476 // indirect
 	golang.org/x/image v0.28.0 // indirect

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 
 type xSelection struct {
 	*xgb.Conn
+	raw                      net.Conn
 	win                      x.Window
 	clipboard, targets, incr x.Atom
 	chunk                    int
@@ -32,21 +34,17 @@ func (s *xSelection) atom(name string) (x.Atom, error) {
 	return r.Atom, nil
 }
 
-func probeX11() error {
-	s, err := openSelection()
-	if err == nil {
-		s.Close()
-	}
-	return err
-}
+func (s *xSelection) abort() { s.raw.Close() }
 
-func openSelection() (*xSelection, error) {
-	c, err := xgb.NewConn()
+func openSelection(ctx context.Context) (*xSelection, error) {
+	raw, c, err := dialX11(ctx)
 	if err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
 	setup := x.Setup(c)
-	s := &xSelection{Conn: c, chunk: min(64<<10, int(setup.MaximumRequestLength)*4-24)}
+	s := &xSelection{Conn: c, raw: raw, chunk: min(64<<10, int(setup.MaximumRequestLength)*4-24)}
 	s.win, err = x.NewWindowId(c)
 	if err == nil {
 		err = x.CreateWindowChecked(c, 0, s.win, setup.DefaultScreen(c).Root, 0, 0, 1, 1, 0, x.WindowClassInputOnly, 0, x.CwEventMask, []uint32{x.EventMaskPropertyChange}).Check()
@@ -61,7 +59,7 @@ func openSelection() (*xSelection, error) {
 		s.incr, err = s.atom("INCR")
 	}
 	if err != nil {
-		c.Close()
+		raw.Close()
 		return nil, err
 	}
 	return s, nil
@@ -144,12 +142,12 @@ func (s *xSelection) readProperty(prop x.Atom, limit int) ([]byte, error) {
 func (b *linuxBackend) readX11(ctx context.Context) (*protocol.ClipboardItem, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	s, err := b.x11.open(ctx)
+	s, err := openSelection(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	defer s.Close()
-	stop := context.AfterFunc(ctx, s.Close)
+	stop := context.AfterFunc(ctx, s.abort)
 	defer stop()
 	owner, err := x.GetSelectionOwner(s.Conn, s.clipboard).Reply()
 	if err != nil || owner.Owner == 0 {
@@ -193,48 +191,15 @@ func (b *linuxBackend) readX11(ctx context.Context) (*protocol.ClipboardItem, bo
 }
 
 type xOwner struct {
-	opening chan struct{}
-	mu      sync.Mutex
-	active  *xSelection
-}
-
-// xgb cannot cancel a connection handshake. Bound the caller's wait and
-// allow at most one blocked opener, even if the server never recovers.
-func (o *xOwner) open(ctx context.Context) (*xSelection, error) {
-	select {
-	case o.opening <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	type result struct {
-		s   *xSelection
-		err error
-	}
-	done := make(chan result)
-	go func() {
-		defer func() { <-o.opening }()
-		s, err := openSelection()
-		select {
-		case done <- result{s, err}:
-		case <-ctx.Done():
-			if s != nil {
-				s.Close()
-			}
-		}
-	}()
-	select {
-	case r := <-done:
-		return r.s, r.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	mu     sync.Mutex
+	active *xSelection
 }
 
 func (o *xOwner) close() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.active != nil {
-		o.active.Close()
+		o.active.abort()
 		o.active = nil
 	}
 }
@@ -242,20 +207,33 @@ func (o *xOwner) close() {
 func (o *xOwner) publish(ctx context.Context, mimes []string, data []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	s, err := o.open(ctx)
+	s, err := openSelection(ctx)
 	if err != nil {
 		return err
 	}
-	stop := context.AfterFunc(ctx, s.Close)
+	stop := context.AfterFunc(ctx, s.abort)
 	defer stop()
-	formats := make(map[x.Atom]bool)
+	formats := make(map[x.Atom]xPayload)
+	var utf8 x.Atom
 	for _, name := range mimes {
 		atom, err := s.atom(name)
 		if err != nil {
 			s.Close()
 			return err
 		}
-		formats[atom] = true
+		payload := xPayload{atom, data}
+		switch name {
+		case "UTF8_STRING":
+			utf8 = atom
+		case "TEXT":
+			payload.typ = utf8
+		case "STRING":
+			payload.data = latin1(data)
+			if payload.data == nil {
+				continue
+			}
+		}
+		formats[atom] = payload
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -268,7 +246,7 @@ func (o *xOwner) publish(ctx context.Context, mimes []string, data []byte) error
 	}
 	o.active = s
 	go func() {
-		s.serve(formats, data)
+		s.serve(formats)
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		if o.active == s {
@@ -279,7 +257,24 @@ func (o *xOwner) publish(ctx context.Context, mimes []string, data []byte) error
 	return nil
 }
 
-func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
+type xPayload struct {
+	typ  x.Atom
+	data []byte
+}
+
+// X11 STRING is ISO-8859-1. Omit it if the text needs Unicode.
+func latin1(data []byte) []byte {
+	out := make([]byte, 0, len(data))
+	for _, r := range string(data) {
+		if r > 255 {
+			return nil
+		}
+		out = append(out, byte(r))
+	}
+	return out
+}
+
+func (s *xSelection) serve(formats map[x.Atom]xPayload) {
 	type key struct {
 		win  x.Window
 		prop x.Atom
@@ -312,10 +307,12 @@ func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
 				return
 			}
 			if expiry == nil {
-				expiry = time.AfterFunc(3*time.Second, s.Close)
+				expiry = time.AfterFunc(3*time.Second, s.abort)
 				defer expiry.Stop()
 			}
 		case x.SelectionRequestEvent:
+			payload, offered := formats[ev.Target]
+			data := payload.data
 			prop := ev.Property
 			if prop == x.AtomNone {
 				prop = ev.Target
@@ -325,10 +322,10 @@ func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
 				prop = x.AtomNone // Refuse requests that raced the ownership change.
 			case ev.Target == s.targets:
 				x.ChangeProperty(s.Conn, x.PropModeReplace, ev.Requestor, prop, x.AtomAtom, 32, uint32(len(targets)/4), targets)
-			case !formats[ev.Target]:
+			case !offered:
 				prop = x.AtomNone
 			case len(data) <= s.chunk:
-				x.ChangeProperty(s.Conn, x.PropModeReplace, ev.Requestor, prop, ev.Target, 8, uint32(len(data)), data)
+				x.ChangeProperty(s.Conn, x.PropModeReplace, ev.Requestor, prop, payload.typ, 8, uint32(len(data)), data)
 			default:
 				// The requestor deletes INCR and each subsequent part when ready.
 				x.ChangeWindowAttributes(s.Conn, ev.Requestor, x.CwEventMask, []uint32{x.EventMaskPropertyChange | x.EventMaskStructureNotify})
@@ -348,8 +345,10 @@ func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
 			if expiry != nil {
 				expiry.Reset(3 * time.Second)
 			}
+			payload := formats[part.target]
+			data := payload.data
 			chunk := data[part.offset:min(len(data), part.offset+s.chunk)]
-			x.ChangeProperty(s.Conn, x.PropModeReplace, k.win, k.prop, part.target, 8, uint32(len(chunk)), chunk)
+			x.ChangeProperty(s.Conn, x.PropModeReplace, k.win, k.prop, payload.typ, 8, uint32(len(chunk)), chunk)
 			if len(chunk) == 0 {
 				delete(pending, k)
 			} else {

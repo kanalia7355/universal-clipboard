@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +31,42 @@ func TestCopyRequiresPrivateRuntimeDir(t *testing.T) {
 	}
 }
 
+func TestCopyCancellationWhileWaitingForDaemon(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: copySocket(), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.SetDeadline(time.Now().Add(2 * time.Second))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- CopyText(ctx, []byte("test")) }()
+	c, err := l.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := io.Copy(io.Discard, c); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("client ignored cancellation while waiting for a reply")
+	}
+}
+
 // Simulate X accepting a connection and freezing before its setup reply.
 // Both the initial caller and the next operation must be cancellable.
 func TestStalledX11Handshake(t *testing.T) {
@@ -42,7 +79,7 @@ func TestStalledX11Handshake(t *testing.T) {
 	}
 	defer listener.Close()
 	listener.SetDeadline(time.Now().Add(2 * time.Second))
-	b := &linuxBackend{x11: &xOwner{opening: make(chan struct{}, 1)}}
+	b := &linuxBackend{x11: &xOwner{}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -70,12 +107,9 @@ func TestStalledX11Handshake(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("write while handshake stalled: %v", err)
 	}
-	conn.Close()
-	select {
-	case b.x11.opening <- struct{}{}:
-		<-b.x11.opening
-	case <-time.After(time.Second):
-		t.Fatal("failed handshake prevented a new connection")
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatalf("cancellation did not close the socket: %v", err)
 	}
 }
 
@@ -145,6 +179,17 @@ func TestNativeX11Copy(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("clipboard change missed")
 	}
+	canceled, stopCopy := context.WithCancel(ctx)
+	stopCopy()
+	if err := CopyText(canceled, []byte("ignored")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled copy: %v", err)
+	}
+	if err := CopyText(ctx, nil); err != nil {
+		t.Fatalf("empty copy: %v", err)
+	}
+	if item, err := backend.Read(ctx); item != nil || err != nil {
+		t.Fatalf("clipboard not empty: %v %v", item, err)
+	}
 	if _, err := native.WriteAll(ctx, native.Item{Format: native.FmtText, Bytes: []byte("private")}, native.Item{Format: native.Register("x-kde-passwordManagerHint"), Bytes: []byte("secret")}); err != nil {
 		t.Fatal(err)
 	}
@@ -213,15 +258,51 @@ func TestNativeX11Copy(t *testing.T) {
 	if err != nil || got == nil || !bytes.Equal(got.Data, data) {
 		t.Fatalf("large X11 clipboard transfer failed (%d bytes): %v", len(data), err)
 	}
-	// Pause a second paste after the INCR announcement. The client must
-	// still receive the original bytes if the clipboard changes mid-paste.
-	reader, err := openSelection()
+	// A stopped X server cannot acknowledge graceful shutdown. Interrupt
+	// an outstanding reply by closing the transport, then verify recovery.
+	paused, err := openSelection(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Signal(syscall.SIGCONT)
+	var status syscall.WaitStatus
+	if _, err := syscall.Wait4(cmd.Process.Pid, &status, syscall.WUNTRACED, nil); err != nil || !status.Stopped() {
+		t.Fatalf("waiting for Xvfb to stop: %v (%v)", status, err)
+	}
+	timeout := time.AfterFunc(100*time.Millisecond, paused.abort)
+	_, waitErr := x.GetSelectionOwner(paused.Conn, paused.clipboard).Reply()
+	timeout.Stop()
+	paused.Close()
+	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	if waitErr == nil {
+		t.Fatal("expected interrupted reply")
+	}
+	if err := owner.Write(ctx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("café")}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := openSelection(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	stop := context.AfterFunc(ctx, reader.Close)
+	stop := context.AfterFunc(ctx, reader.abort)
 	defer stop()
+	if raw, err := reader.receive(x.AtomString, 64); err != nil || !bytes.Equal(raw, []byte("caf\xe9")) {
+		t.Fatalf("STRING: %q %v", raw, err)
+	}
+	if err := owner.Write(ctx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: data}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := reader.receive(x.AtomString, len(data)); err != nil || raw != nil {
+		t.Fatalf("unrepresentable STRING was offered: %v", err)
+	}
+	// Pause a second paste after the INCR announcement. The client must
+	// still receive the original bytes if the clipboard changes mid-paste.
 	target, err := reader.atom("UTF8_STRING")
 	if err != nil {
 		t.Fatal(err)
