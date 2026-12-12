@@ -145,11 +145,21 @@ func unitEnv(keys ...string) string {
 // Partial configs generate a different device ID on each load, so check
 // for any UClip listener before changing settings or retiring a helper.
 func checkForeground(ctx context.Context, port int) error {
-	if exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", "uclip.service").Run() != nil &&
-		daemonID(ctx, fmt.Sprintf("127.0.0.1:%d", port)) != "" {
-		return errors.New("stop the foreground uclip up with Ctrl+C before changing sync settings")
+	health := daemonHealth(ctx, fmt.Sprintf("127.0.0.1:%d", port))
+	if health.DeviceID == "" {
+		return nil
 	}
-	return nil
+	// The service can still be running on the old port after a config edit.
+	if health.PID > 0 {
+		pid, err := exec.CommandContext(ctx, "systemctl", "--user", "show", "--property=MainPID", "--value", "uclip.service").Output()
+		if err == nil && strings.TrimSpace(string(pid)) == strconv.Itoa(health.PID) {
+			return nil
+		}
+	} else if exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", "uclip.service").Run() == nil {
+		// Older daemons don't report a PID. Allow setup to upgrade them.
+		return nil
+	}
+	return errors.New("stop the foreground uclip up with Ctrl+C before changing sync settings")
 }
 
 func checkService() error {

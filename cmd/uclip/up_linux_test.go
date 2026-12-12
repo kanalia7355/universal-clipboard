@@ -63,6 +63,31 @@ func TestUpWithOccupiedPort(t *testing.T) {
 	}
 }
 
+func TestActiveServiceOnAnotherPort(t *testing.T) {
+	home := setupHome(t)
+	ctl := `#!/bin/sh
+if [ "$3" = "--property=MainPID" ]; then echo "$SERVICE_PID"; fi
+`
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte(ctl), 0755); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"device_id":"same","version":"1.0","pid":1234}`)
+	}))
+	defer server.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	// After a port change, the foreground listener can have the same
+	// device ID as the active service still listening on the old port.
+	t.Setenv("SERVICE_PID", "5678")
+	if err := checkForeground(t.Context(), port); err == nil || !strings.Contains(err.Error(), "foreground") {
+		t.Fatalf("active service hid the foreground listener: %v", err)
+	}
+	t.Setenv("SERVICE_PID", "1234")
+	if err := checkForeground(t.Context(), port); err != nil {
+		t.Fatalf("blocked the service's own listener: %v", err)
+	}
+}
+
 func TestPhoneControlsRejectForegroundDaemon(t *testing.T) {
 	home := setupHome(t)
 	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != is-active ]\n"), 0755); err != nil {

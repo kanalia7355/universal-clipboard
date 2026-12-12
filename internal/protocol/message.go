@@ -308,6 +308,7 @@ func ReadLimited(r io.Reader, maxBytes int) ([]byte, error) {
 
 // PeerHealth is returned by GET /v1/health on peer daemons.
 type PeerHealth struct {
+	PID        int    `json:"pid,omitempty"` // loopback only
 	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
 	OS         string `json:"os"`
