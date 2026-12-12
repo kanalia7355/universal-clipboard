@@ -27,7 +27,7 @@ func serverEndpoint() (sharedServer, error) {
 	if sock := os.Getenv("ADB_SERVER_SOCKET"); sock != "" {
 		kind, path, _ := strings.Cut(sock, ":")
 		switch kind {
-		case "localfilesystem":
+		case "local", "localfilesystem":
 			return sharedServer{"unix", path}, nil
 		case "localabstract":
 			return sharedServer{"unix", "@" + path}, nil
@@ -35,7 +35,7 @@ func serverEndpoint() (sharedServer, error) {
 			if strings.Contains(path, ":") {
 				return sharedServer{"tcp", path}, nil
 			}
-			port = path
+			host, port = "127.0.0.1", path
 		default:
 			return sharedServer{}, errors.New("unsupported ADB_SERVER_SOCKET")
 		}

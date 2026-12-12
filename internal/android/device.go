@@ -82,15 +82,13 @@ func Pair(ctx context.Context, wifi bool) (Pairing, error) {
 	if serial == "" || serial == "unknown" {
 		return Pairing{}, errors.New("phone has no usable hardware serial")
 	}
-	model, _ := shell(ctx, conn, "getprop ro.product.model")
-	release, _ := shell(ctx, conn, "getprop ro.build.version.release")
 	sdk, _ := shell(ctx, conn, "getprop ro.build.version.sdk")
 	api, err := strconv.Atoi(sdk)
 	if err != nil {
 		return Pairing{}, errors.New("could not read Android API level")
 	}
 	if api < 29 {
-		return Pairing{}, fmt.Errorf("Android %s is too old. UClip needs Android 10 or newer", release)
+		return Pairing{}, fmt.Errorf("Android API %d is too old. UClip needs Android 10 or newer", api)
 	}
 	if xiaomi(ctx, conn) {
 		// HyperOS and MIUI hide other apps' copies from adb unless this
@@ -111,7 +109,7 @@ func Pair(ctx context.Context, wifi bool) (Pairing, error) {
 		}
 		pairing.Address = addr
 	}
-	fmt.Fprintf(os.Stderr, "Paired %s on Android %s.\n", model, release)
+	fmt.Fprintf(os.Stderr, "Paired Android phone (API %d).\n", api)
 	if api >= 31 {
 		fmt.Fprintln(os.Stderr, `Android shows "Shell pasted from your clipboard" for each copy UClip syncs.`)
 		fmt.Fprintln(os.Stderr, "To hide it for all apps, turn off Settings > Privacy > Show clipboard access.")

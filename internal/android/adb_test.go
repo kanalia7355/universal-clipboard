@@ -13,6 +13,22 @@ import (
 	"time"
 )
 
+func TestServerSocketOverridesFallbackAddress(t *testing.T) {
+	t.Setenv("ANDROID_ADB_SERVER_ADDRESS", "192.0.2.8")
+	t.Setenv("ANDROID_ADB_SERVER_PORT", "4000")
+	for socket, want := range map[string]sharedServer{
+		"":                    {"tcp", "192.0.2.8:4000"},
+		"local:/tmp/adb.sock": {"unix", "/tmp/adb.sock"},
+		"tcp:5037":            {"tcp", "127.0.0.1:5037"},
+		"tcp:192.0.2.5:8888":  {"tcp", "192.0.2.5:8888"},
+	} {
+		t.Setenv("ADB_SERVER_SOCKET", socket)
+		if got, err := serverEndpoint(); err != nil || got != want {
+			t.Errorf("%q: got %v, %v, want %v", socket, got, err, want)
+		}
+	}
+}
+
 func TestNetworkTransport(t *testing.T) {
 	for transport, want := range map[string]bool{
 		"R5CT0000000":       false,
@@ -105,6 +121,9 @@ func TestPairUSBWithWirelessDebugging(t *testing.T) {
 		}
 		if id != "usbphone" {
 			t.Errorf("selected %s", id)
+		}
+		if strings.Contains(cmd, "ro.product.model") || strings.Contains(cmd, "ro.build.version.release") {
+			t.Error("optional metadata request during pairing")
 		}
 		if cmd == "tcpip:5555" {
 			return "restarting in TCP mode port: 5555"

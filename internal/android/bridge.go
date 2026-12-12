@@ -184,8 +184,10 @@ func session(ctx context.Context, transport connection, serial, link, url string
 	// carries clipboard frames, with no shell or pipe process on Linux.
 	quoted := "'" + strings.ReplaceAll(serial, "'", "'\\''") + "'"
 	guard := `[ "$(getprop ro.serialno)" = ` + quoted + " ] && "
-	if xiaomi(ctx, transport) {
-		if mode, _ := shell(ctx, transport, guard+"appops get com.android.shell "+xiaomiClipboardOp); !strings.Contains(mode, "allow") {
+	// A failed diagnostic can invalidate a direct USB/TCP connection.
+	// Only shared servers provide a fresh transport for each query.
+	if _, shared := transport.(sharedPhone); shared && xiaomi(ctx, transport) {
+		if mode, err := shell(ctx, transport, guard+"appops get com.android.shell "+xiaomiClipboardOp); err == nil && !strings.Contains(mode, "allow") {
 			log.Print("android: this Xiaomi phone hides its copies from adb. Rerun uclip setup --android to allow it")
 		}
 	}
