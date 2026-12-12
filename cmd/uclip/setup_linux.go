@@ -133,6 +133,24 @@ func unitEnv(keys ...string) string {
 	return env.String()
 }
 
+func manageService(action string) error {
+	state, err := exec.Command("systemctl", "--user", "show", "--property=LoadState", "--value", "uclip.service").Output()
+	if err != nil {
+		return fmt.Errorf("check UClip user service: %w", err)
+	}
+	if strings.TrimSpace(string(state)) == "not-found" {
+		return errNoService
+	}
+
+	// PartOf=uclip.service propagates stops to the iPhone helper, but starts
+	// must explicitly include the helper when the user has enabled it.
+	args := []string{"--user", action, "uclip.service"}
+	if action == "start" && exec.Command("systemctl", "--user", "is-enabled", "--quiet", "uclip-iphone.service").Run() == nil {
+		args = append(args, "uclip-iphone.service")
+	}
+	return runCommand("systemctl", args...)
+}
+
 func installUnits(units map[string]string) error {
 	dir, err := os.UserConfigDir()
 	if err != nil {

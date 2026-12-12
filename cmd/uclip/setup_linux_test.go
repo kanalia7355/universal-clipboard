@@ -113,3 +113,48 @@ func TestPairFailurePreservesInstalledHelper(t *testing.T) {
 		t.Fatalf("unexpected commands: %s (%v)", calls, err)
 	}
 }
+
+func TestBackgroundSyncControls(t *testing.T) {
+	home := setupHome(t)
+	ctl := `#!/bin/sh
+case "$2" in
+  show) echo "$LOAD_STATE" ;;
+  is-enabled) test "$PHONE_ENABLED" = yes ;;
+  start|stop) echo "$@" >> "$HOME/actions" ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte(ctl), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOAD_STATE", "not-found")
+	if err := runService("stop", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := runService("start", nil); err == nil || !strings.Contains(err.Error(), "uclip setup") {
+		t.Fatalf("expected setup guidance, got %v", err)
+	}
+	t.Setenv("LOAD_STATE", "loaded")
+	t.Setenv("PHONE_ENABLED", "yes")
+	for _, action := range []string{"stop", "stop", "start", "start"} {
+		if err := runService(action, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PHONE_ENABLED", "no")
+	if err := runService("start", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := runService("stop", []string{"unexpected"}); err == nil {
+		t.Fatal("unexpected arguments should prevent a stop")
+	}
+	want := `--user stop uclip.service
+--user stop uclip.service
+--user start uclip.service uclip-iphone.service
+--user start uclip.service uclip-iphone.service
+--user start uclip.service
+`
+	if got, err := os.ReadFile(filepath.Join(home, "actions")); err != nil || string(got) != want {
+		t.Fatalf("unexpected systemctl actions: %s (%v)", got, err)
+	}
+}

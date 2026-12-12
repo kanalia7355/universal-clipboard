@@ -7,7 +7,43 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 )
+
+const agentLabel = "dev.narasaka.uclip"
+
+func agentPath(home string) string {
+	return filepath.Join(home, "Library", "LaunchAgents", agentLabel+".plist")
+}
+
+func manageService(action string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	path := agentPath(home)
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return errNoService
+	} else if err != nil {
+		return err
+	}
+	// KeepAlive would relaunch a killed process. Unload the agent for this
+	// session, leaving the plist in place for the next login.
+	agents, err := exec.Command("launchctl", "list").Output()
+	if err != nil {
+		return fmt.Errorf("list launch agents: %w", err)
+	}
+	loaded := slices.Contains(strings.Fields(string(agents)), agentLabel)
+	if loaded == (action == "start") {
+		return nil
+	}
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	if action == "stop" {
+		return runCommand("launchctl", "bootout", domain+"/"+agentLabel)
+	}
+	return runCommand("launchctl", "bootstrap", domain, path)
+}
 
 func runSetup(args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
@@ -29,7 +65,7 @@ func runSetup(args []string) error {
 	if err := os.MkdirAll(logs, 0755); err != nil {
 		return err
 	}
-	path := filepath.Join(home, "Library", "LaunchAgents", "dev.narasaka.uclip.plist")
+	path := agentPath(home)
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

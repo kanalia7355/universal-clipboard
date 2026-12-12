@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,6 +24,38 @@ func setupComplete(message string, commands ...string) {
 		fmt.Println("  " + command)
 	}
 	fmt.Println()
+}
+
+var errNoService = errors.New("no UClip background service installed")
+
+func runService(action string, args []string) error {
+	fs := flag.NewFlagSet(action, flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: uclip %s\nManage background sync installed by uclip setup. For foreground sync, press Ctrl+C.\n", action)
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: uclip %s", action)
+	}
+	if err := manageService(action); errors.Is(err, errNoService) {
+		if action == "stop" {
+			fmt.Println("No UClip background service is installed. To stop uclip up, press Ctrl+C in its terminal.")
+			return nil
+		}
+		return fmt.Errorf("%w. Run uclip setup first", err)
+	} else if err != nil {
+		return err
+	}
+	if action == "stop" {
+		fmt.Println(successTitle("UClip background sync stopped."))
+		fmt.Println("  Resume with uclip start.")
+	} else {
+		fmt.Println(successTitle("UClip background sync started."))
+		fmt.Println("  Check sync with uclip status.")
+	}
+	return nil
 }
 
 func runCommand(name string, args ...string) error {

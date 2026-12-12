@@ -39,6 +39,8 @@ func main() {
 	switch cmd {
 	case "setup":
 		err = runSetup(args)
+	case "start", "stop":
+		err = runService(cmd, args)
 	case "up", "daemon", "run":
 		err = runDaemon(args)
 	case "relay":
@@ -76,7 +78,9 @@ func printUsage() {
 
 Usage:
   uclip setup [flags]   Start sync now and at login (see uclip setup --help)
-  uclip up [flags]      Start the clipboard sync daemon (Tailscale mesh / relay)
+  uclip start           Resume background sync without pairing again
+  uclip stop            Stop background sync until you start it or log in again
+  uclip up [flags]      Run sync in the foreground (Ctrl+C to stop)
   uclip relay [flags]   Run a standalone zero-knowledge E2EE relay server
   uclip status          Show daemon health, peers, and sync stats
   uclip peers           List discovered Tailscale peers
@@ -297,7 +301,7 @@ func runStatus(args []string) error {
 
 	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/v1/status", *port))
 	if err != nil {
-		return fmt.Errorf("daemon not reachable on 127.0.0.1:%d (%w) — run `uclip up` first", *port, err)
+		return fmt.Errorf("daemon not reachable on 127.0.0.1:%d (%w) — run `uclip start` for background sync or `uclip up` in the foreground", *port, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)

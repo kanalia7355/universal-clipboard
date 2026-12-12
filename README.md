@@ -37,7 +37,11 @@ journalctl --user -u uclip-iphone -f
 
 Once you see **Ready for native text copy and paste**, copy a sentence in Notes and paste it into a Linux editor. Try a different sentence in the other direction. Press **Ctrl+C** to leave the log viewer. Both services keep running.
 
-## Manage iPhone sync
+## Start and stop sync
+
+Run `uclip stop` to stop background sync, including the Linux iPhone helper. Run `uclip start` to resume without pairing again. Both commands leave your login settings and any standalone relay unchanged. If you started `uclip up` in the foreground, press **Ctrl+C** in that terminal.
+
+### Manage iPhone sync
 
 | Task | Run on Linux |
 | --- | --- |
@@ -45,7 +49,7 @@ Once you see **Ready for native text copy and paste**, copy a sentence in Notes 
 | View recent connection messages | `journalctl --user -u uclip-iphone -n 20` |
 | Pause iPhone sync | `systemctl --user stop uclip-iphone` |
 | Resume iPhone sync | `systemctl --user start uclip-iphone` |
-| Stop sync and disable it at login | `systemctl --user disable --now uclip-iphone` |
+| Disable only iPhone sync at login and stop it now | `systemctl --user disable --now uclip-iphone` |
 
 To update, rerun `go install` and then `uclip setup --iphone --reuse --wifi`. Omit `--wifi` for USB only. The `--reuse` option keeps the saved pairing and skips phone prompts. To enable wireless access for the first time, connect the phone by USB and omit `--reuse`.
 
@@ -96,7 +100,9 @@ Generate a shared secret once with `uclip keygen`. On each desktop, set `mode`, 
 
 ```bash
 uclip setup --help  # Show service setup options
-uclip up            # Run the desktop daemon in the foreground
+uclip start         # Resume background sync
+uclip stop          # Stop background sync until started again or next login
+uclip up            # Run sync in the foreground (Ctrl+C to stop)
 uclip status        # Show daemon health, peers, and sync counts
 uclip peers         # List Tailscale peers
 uclip doctor        # Check the clipboard backend and Tailscale
