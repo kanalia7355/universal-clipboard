@@ -194,8 +194,7 @@ func (d *Discoverer) SameUserSyncPeers(exclude []string) []Peer {
 			continue
 		}
 		osLower := strings.ToLower(p.OS)
-		// iOS devices sync automatically via macOS Universal Clipboard or call our HTTP endpoint directly;
-		// they don't listen on a background TCP server port.
+		// iPhones connect through the Linux helper or macOS Continuity.
 		if osLower == "ios" {
 			continue
 		}

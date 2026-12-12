@@ -9,14 +9,12 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/narasaka/universal-clipboard/internal/clipboard"
 	"github.com/narasaka/universal-clipboard/internal/config"
 	"github.com/narasaka/universal-clipboard/internal/protocol"
 	"github.com/narasaka/universal-clipboard/internal/tailscale"
@@ -36,7 +34,7 @@ type PeerStatus struct {
 }
 
 // MeshTransport handles direct peer-to-peer HTTP clipboard syncing over Tailscale (or static peers)
-// and serves the local control API + direct iOS Shortcuts / Mobile Web fallback UI.
+// and serves the control and iPhone helper APIs.
 type MeshTransport struct {
 	cfg        *config.Config
 	engine     *Engine
@@ -419,14 +417,16 @@ func (m *MeshTransport) markPeerFailure(addr string, err error) {
 	}
 }
 
+func isLoopback(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	return err == nil && net.ParseIP(host).IsLoopback()
+}
+
 func (m *MeshTransport) authorize(r *http.Request) bool {
-	// 1. If a shared secret is configured, verify bearer token (or allow loopback for local CLI).
+	if isLoopback(r) {
+		return true
+	}
 	if m.cipher != nil {
-		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-				return true
-			}
-		}
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if token == "" {
 			token = r.URL.Query().Get("token")
@@ -434,17 +434,9 @@ func (m *MeshTransport) authorize(r *http.Request) bool {
 		return m.cipher.VerifyToken(token)
 	}
 
-	// 2. Without a shared secret, require same Tailscale UserID (or loopback).
 	if m.discoverer != nil && m.discoverer.Available() {
 		_, ok := m.discoverer.IsSameUserIP(r.Context(), r.RemoteAddr)
 		return ok
-	}
-
-	// 3. Fallback when running without Tailscale and without secret: loopback only.
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-			return true
-		}
 	}
 	return false
 }
@@ -456,13 +448,10 @@ func (m *MeshTransport) routes() http.Handler {
 	mux.HandleFunc("/v1/clipboard", m.handleClipboardPush)
 	mux.HandleFunc("/v1/clipboard/latest", m.handleClipboardLatest)
 
-	// Direct iOS endpoints for the Linux iPhone helper and optional manual clients.
-	mux.HandleFunc("/v1/ios/clipboard", m.handleIOSClipboard)
-	mux.HandleFunc("/v1/ios/pull", m.handleIOSPull)
-	mux.HandleFunc("/v1/ios/push", m.handleIOSPush)
-	mux.HandleFunc("/v1/ios/latest.json", m.handleIOSLatestJSON)
-	mux.HandleFunc("/v1/ios/stream", m.handleIOSStream)
-	mux.HandleFunc("/", m.handleMobileUI)
+	if m.cfg.IPhoneEnabled {
+		mux.HandleFunc("POST /v1/ios/push", m.handleIOSPush)
+		mux.HandleFunc("GET /v1/ios/stream", m.handleIOSStream)
+	}
 	return mux
 }
 
@@ -566,95 +555,9 @@ func (m *MeshTransport) handleClipboardLatest(w http.ResponseWriter, r *http.Req
 	_, _ = w.Write(pkt)
 }
 
-// handleIOSClipboard supports GET (pull raw text/image/file) and POST (push raw text/image/file)
-// directly from iOS Shortcuts, the iOS SwiftUI companion app, or mobile Safari over Tailscale.
-func (m *MeshTransport) handleIOSClipboard(w http.ResponseWriter, r *http.Request) {
-	if !m.cfg.ShortcutsEnabled {
-		http.Error(w, "iOS direct endpoint disabled", http.StatusNotFound)
-		return
-	}
-	if !m.authorize(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	switch r.Method {
-	case http.MethodGet:
-		m.handleIOSPull(w, r)
-	case http.MethodPost, http.MethodPut:
-		m.handleIOSPush(w, r)
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (m *MeshTransport) handleIOSPull(w http.ResponseWriter, r *http.Request) {
-	if !m.cfg.ShortcutsEnabled || !m.authorize(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	// Read fresh local clipboard first so iOS always gets the latest Linux/Mac copy.
-	if fresh, err := m.engine.backend.Read(r.Context()); err == nil && fresh != nil && len(fresh.Data) > 0 {
-		fresh.Finalize(m.cfg.DeviceID, runtime.GOOS, m.cfg.DeviceName)
-		w.Header().Set("Content-Type", fresh.MIMEType)
-		w.Header().Set("X-Uclip-Kind", string(fresh.Kind))
-		w.Header().Set("X-Uclip-Hash", fresh.Hash)
-		w.Header().Set("X-Uclip-Origin", fresh.OriginName)
-		if fresh.Filename != "" {
-			w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", fresh.Filename))
-		}
-		_, _ = w.Write(fresh.Data)
-		return
-	}
-	latest := m.engine.Latest()
-	if latest == nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	w.Header().Set("Content-Type", latest.MIMEType)
-	w.Header().Set("X-Uclip-Kind", string(latest.Kind))
-	w.Header().Set("X-Uclip-Hash", latest.Hash)
-	w.Header().Set("X-Uclip-Origin", latest.OriginName)
-	if latest.Filename != "" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", latest.Filename))
-	}
-	_, _ = w.Write(latest.Data)
-}
-
-// handleIOSLatestJSON returns lightweight JSON metadata + text for the iOS Custom Keyboard Extension.
-func (m *MeshTransport) handleIOSLatestJSON(w http.ResponseWriter, r *http.Request) {
-	if !m.cfg.ShortcutsEnabled || !m.authorize(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var item *protocol.ClipboardItem
-	if fresh, err := m.engine.backend.Read(r.Context()); err == nil && fresh != nil && len(fresh.Data) > 0 {
-		fresh.Finalize(m.cfg.DeviceID, runtime.GOOS, m.cfg.DeviceName)
-		item = fresh
-	} else {
-		item = m.engine.Latest()
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	if item == nil || item.Kind != protocol.KindText || len(item.Data) == 0 {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"has_text": false,
-			"device":   m.cfg.DeviceName,
-		})
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"has_text":  true,
-		"text":      string(item.Data),
-		"hash":      item.Hash,
-		"origin":    item.OriginName,
-		"device":    m.cfg.DeviceName,
-		"timestamp": item.Timestamp,
-	})
-}
-
-// handleIOSStream pushes text changes to the iPhone helper and legacy clients over SSE.
+// Subscribe before acknowledging the connection. Never replay an old copy on reconnect.
 func (m *MeshTransport) handleIOSStream(w http.ResponseWriter, r *http.Request) {
-	if !m.cfg.ShortcutsEnabled || !m.authorize(r) {
+	if !isLoopback(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -671,37 +574,8 @@ func (m *MeshTransport) handleIOSStream(w http.ResponseWriter, r *http.Request) 
 	ch, unsub := m.engine.Subscribe()
 	defer unsub()
 
-	sendItem := func(item *protocol.ClipboardItem) {
-		if item == nil || item.Kind != protocol.KindText || len(item.Data) == 0 {
-			return
-		}
-		payload, err := json.Marshal(map[string]any{
-			"has_text":  true,
-			"text":      string(item.Data),
-			"hash":      item.Hash,
-			"origin":    item.OriginName,
-			"device":    m.cfg.DeviceName,
-			"timestamp": item.Timestamp,
-		})
-		if err != nil {
-			return
-		}
-		_, _ = fmt.Fprintf(w, "event: clip\ndata: %s\n\n", payload)
-		flusher.Flush()
-	}
-
-	// A paired iPhone already has its own clipboard. Only send new changes
-	// to it, including after a Wi-Fi reconnect. Keyboards still get a snapshot.
-	var initial *protocol.ClipboardItem
-	if r.URL.Query().Get("live") != "1" {
-		initial = m.engine.Latest()
-	}
-	if initial != nil && initial.Kind == protocol.KindText && len(initial.Data) > 0 {
-		sendItem(initial)
-	} else {
-		_, _ = fmt.Fprintf(w, ": connected\n\n")
-		flusher.Flush()
-	}
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
 
 	hb := time.NewTicker(25 * time.Second)
 	defer hb.Stop()
@@ -713,222 +587,46 @@ func (m *MeshTransport) handleIOSStream(w http.ResponseWriter, r *http.Request) 
 			_, _ = fmt.Fprintf(w, ": keepalive\n\n")
 			flusher.Flush()
 		case item := <-ch:
-			sendItem(item)
+			if item.Kind != protocol.KindText || len(item.Data) == 0 {
+				continue
+			}
+			payload, err := json.Marshal(map[string]string{
+				"text":   string(item.Data),
+				"origin": item.OriginName,
+			})
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "event: clip\ndata: %s\n\n", payload)
+			flusher.Flush()
 		}
 	}
 }
 
 func (m *MeshTransport) handleIOSPush(w http.ResponseWriter, r *http.Request) {
-	if !m.cfg.ShortcutsEnabled || !m.authorize(r) {
+	if !isLoopback(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if r.Method != http.MethodPost && r.Method != http.MethodPut {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if protocol.NormalizeMIME(r.Header.Get("Content-Type")) != "text/plain" {
+		http.Error(w, "expected plain text", http.StatusUnsupportedMediaType)
 		return
 	}
-
-	var data []byte
-	var contentType string
-	var filename string
-
-	ct := strings.ToLower(r.Header.Get("Content-Type"))
-	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(int64(m.cfg.MaxPayloadBytes())); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		file, hdr, err := r.FormFile("file")
-		if err == nil {
-			defer file.Close()
-			data, err = protocol.ReadLimited(file, m.cfg.MaxPayloadBytes())
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-				return
-			}
-			filename = hdr.Filename
-			contentType = hdr.Header.Get("Content-Type")
-		} else if txt := r.FormValue("text"); txt != "" {
-			data = []byte(txt)
-			contentType = "text/plain;charset=utf-8"
-		}
-	} else {
-		var err error
-		data, err = protocol.ReadLimited(r.Body, m.cfg.MaxPayloadBytes())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-			return
-		}
-		contentType = r.Header.Get("Content-Type")
-		filename = r.Header.Get("X-Uclip-Filename")
+	data, err := protocol.ReadLimited(r.Body, m.cfg.MaxPayloadBytes())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		return
 	}
-
 	if len(data) == 0 {
 		http.Error(w, "empty payload", http.StatusBadRequest)
 		return
 	}
 
-	item := buildItemFromRawUpload(data, contentType, filename, r.Header.Get("X-Uclip-Origin"))
-	applied, err := m.engine.HandleRemoteItem(r.Context(), item, true)
-	if err != nil {
+	item := &protocol.ClipboardItem{Kind: protocol.KindText, Data: data}
+	item.Finalize("ios-coredevice", "ios", "iPhone (CoreDevice)")
+	if _, err := m.engine.HandleRemoteItem(r.Context(), item, true); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":      true,
-		"applied": applied,
-		"kind":    item.Kind,
-		"mime":    item.MIMEType,
-		"bytes":   len(item.Data),
-		"hash":    item.Hash,
-	})
+	w.WriteHeader(http.StatusNoContent)
 }
-
-func buildItemFromRawUpload(data []byte, contentType, filename, originName string) *protocol.ClipboardItem {
-	if originName == "" {
-		originName = "iOS"
-	}
-	mime := protocol.NormalizeMIME(contentType)
-	var kind protocol.Kind
-
-	if imgMIME := clipboard.GuessImageMIME(filename, data); imgMIME != "" && (mime == "" || mime == "application/octet-stream" || strings.HasPrefix(mime, "image/")) {
-		kind = protocol.KindImage
-		mime = imgMIME
-	} else if strings.HasPrefix(mime, "image/") {
-		kind = protocol.KindImage
-	} else if strings.HasPrefix(mime, "video/") || strings.HasPrefix(mime, "audio/") || (filename != "" && !strings.HasPrefix(mime, "text/")) {
-		kind = protocol.KindFile
-		if filename == "" {
-			filename = "ios-media" + extForMIME(mime)
-		}
-		if mime == "" || mime == "application/octet-stream" {
-			mime = clipboard.GuessFileMIME(filename, data)
-		}
-	} else {
-		kind = protocol.KindText
-		mime = "text/plain;charset=utf-8"
-	}
-
-	item := &protocol.ClipboardItem{
-		OriginID:   "ios-direct-" + originName,
-		OriginOS:   "ios",
-		OriginName: originName,
-		Kind:       kind,
-		MIMEType:   mime,
-		Filename:   filepath.Base(filename),
-		Data:       data,
-	}
-	if kind != protocol.KindFile {
-		item.Filename = ""
-	}
-	item.Finalize(item.OriginID, "ios", originName)
-	return item
-}
-
-func extForMIME(mime string) string {
-	switch mime {
-	case "video/mp4":
-		return ".mp4"
-	case "video/quicktime":
-		return ".mov"
-	case "audio/mpeg":
-		return ".mp3"
-	case "audio/wav":
-		return ".wav"
-	case "application/pdf":
-		return ".pdf"
-	default:
-		return ".bin"
-	}
-}
-
-func (m *MeshTransport) handleMobileUI(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
-	if !m.cfg.ShortcutsEnabled || !m.authorize(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, mobileUIHTML)
-}
-
-const mobileUIHTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<title>uclip — Universal Clipboard</title>
-<style>
-  :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
-  body { margin: 0; padding: 20px; background: #0c0d10; color: #f3f4f6; max-width: 560px; margin-inline: auto; }
-  h1 { font-size: 20px; margin: 0 0 6px; }
-  .sub { color: #9ca3af; font-size: 13px; margin: 0 0 18px; }
-  .card { background: #16181e; border: 1px solid #262934; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
-  button { width: 100%; padding: 14px; border-radius: 12px; border: 0; font-size: 16px; font-weight: 600; cursor: pointer; margin-bottom: 10px; }
-  .primary { background: #3b82f6; color: #fff; }
-  .secondary { background: #262934; color: #f3f4f6; }
-  textarea { width: 100%; min-height: 92px; box-sizing: border-box; background: #0c0d10; color: #f3f4f6; border: 1px solid #2d3140; border-radius: 10px; padding: 10px; font-size: 15px; margin-bottom: 10px; }
-  img { max-width: 100%; border-radius: 10px; margin-top: 8px; display: none; }
-  #status { font-size: 13px; color: #93c5fd; min-height: 18px; }
-  input[type=file] { width: 100%; margin: 8px 0 10px; color: #9ca3af; }
-</style>
-</head>
-<body>
-  <h1>Universal Clipboard</h1>
-  <p class="sub">Direct iOS fallback when away from your Mac. When your Mac is awake nearby, Apple Universal Clipboard syncs automatically with zero extra steps.</p>
-
-  <div class="card">
-    <button class="primary" onclick="pullToPhone()">Pull Latest Text from Linux / Mac</button>
-    <div id="status"></div>
-  </div>
-
-  <div class="card">
-    <textarea id="txt" placeholder="Paste text here to send to Linux / Mac..."></textarea>
-    <button class="secondary" onclick="pushText()">Send Text to Linux / Mac</button>
-  </div>
-
-<script>
-const statusEl = document.getElementById('status');
-const txtEl = document.getElementById('txt');
-const token = new URLSearchParams(location.search).get('token');
-function authHeaders(extra) {
-  const h = Object.assign({}, extra || {});
-  if (token) h['Authorization'] = 'Bearer ' + token;
-  return h;
-}
-async function pullToPhone() {
-  statusEl.textContent = 'Pulling...';
-  try {
-    const res = await fetch('/v1/ios/latest.json', { headers: authHeaders() });
-    if (!res.ok) { statusEl.textContent = 'Error: HTTP ' + res.status; return; }
-    const data = await res.json();
-    if (!data.has_text) { statusEl.textContent = 'Clipboard is empty.'; return; }
-    txtEl.value = data.text;
-    try {
-      await navigator.clipboard.writeText(data.text);
-      statusEl.textContent = 'Copied text from ' + data.origin + ' (' + data.text.length + ' chars).';
-    } catch (_) {
-      statusEl.textContent = 'Fetched text from ' + data.origin + ' into box below.';
-    }
-  } catch (e) { statusEl.textContent = 'Error: ' + e; }
-}
-async function pushText() {
-  const t = txtEl.value;
-  if (!t) return;
-  statusEl.textContent = 'Sending text...';
-  const res = await fetch('/v1/ios/push', {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'text/plain;charset=utf-8', 'X-Uclip-Origin': 'iPhone' }),
-    body: t
-  });
-  statusEl.textContent = res.ok ? 'Sent to Linux / Mac!' : ('Failed: ' + res.status);
-}
-</script>
-</body>
-</html>
-`

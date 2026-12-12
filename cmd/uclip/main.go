@@ -286,13 +286,6 @@ func runStatus(args []string) error {
 		}
 	}
 
-	if ts, ok := data["tailscale"].(map[string]any); ok {
-		if self, ok := ts["self"].(map[string]any); ok {
-			if ips, ok := self["tailscale_ips"].([]any); ok && len(ips) > 0 {
-				fmt.Printf("  Optional web clipboard: http://%v:%v/\n", ips[0], data["port"])
-			}
-		}
-	}
 	return nil
 }
 

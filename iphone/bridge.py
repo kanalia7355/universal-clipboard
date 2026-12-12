@@ -129,10 +129,7 @@ class Bridge:
             response = await self.client.post(
                 "/v1/ios/push",
                 content=text.encode(),
-                headers={
-                    "X-Uclip-Origin": ORIGIN,
-                    "Content-Type": "text/plain;charset=utf-8",
-                },
+                headers={"Content-Type": "text/plain;charset=utf-8"},
             )
             response.raise_for_status()
 
@@ -153,7 +150,7 @@ class Bridge:
         await notifications.notify_register_dispatch(PASTEBOARD_CHANGED_NOTIFICATION)
         async with asyncio.timeout(8):
             self.seen = revision(await self.board.get(data_policy=POLICY_ALL_PROMISED))
-        async with self.client.stream("GET", "/v1/ios/stream?live=1") as response:
+        async with self.client.stream("GET", "/v1/ios/stream") as response:
             response.raise_for_status()
             lines = response.aiter_lines()
             if await anext(lines) != ": connected":

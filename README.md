@@ -23,7 +23,7 @@ On Arch Linux or Omarchy with Wayland, install the dependencies with
 sudo pacman -S --needed go wl-clipboard uv usbmuxd
 ```
 
-Install or update the Linux daemon first, even if you previously used UClip with the iPhone app.
+Install or update the Linux daemon first.
 
 ```bash
 ./scripts/install-linux.sh
@@ -46,8 +46,6 @@ For wireless use, unplug the phone after pairing. Keep both devices on the same 
 ### 3. Try a fresh copy
 
 Copy a short sentence in Notes and paste it into a Linux editor. Copy a different sentence in the editor and use **Paste** in Notes. The iPhone helper syncs plain text only. Images, files, and rich items without a primary plain-text representation may be skipped.
-
-**Already using the old iPhone app?** Once the two tests pass, you can delete the app and remove the UClip keyboard. Leave Developer Mode and the computer pairing enabled.
 
 ## Manage iPhone sync
 
@@ -72,7 +70,7 @@ Stopping the service leaves the computer trusted. To turn off Wi-Fi pairing, con
 - **Waiting for the paired iPhone.** Unlock the phone and try USB. If you installed `usbmuxd` while connected, unplug and reconnect the cable. For wireless use, check that the network allows Bonjour and connections between devices. The helper retries automatically.
 - **A copy was missed.** Wait for the ready message and copy fresh text. Reconnecting leaves both existing clipboards alone. Copies made while disconnected are not replayed.
 - **The pasteboard service is missing.** The phone needs a Developer Disk Image that provides the CoreDevice pasteboard service. The helper tries to mount a missing image and may need Internet access. An older mounted image may require updating.
-- **The helper cannot reach UClip.** Check that the Linux daemon is current and `shortcuts_enabled` is `true` in `~/.config/uclip/config.json` (the default). This setting controls the local API used by the helper. No iOS Shortcut is required.
+- **The helper cannot reach UClip.** Check that the Linux daemon is current and `iphone_enabled` is `true` in `~/.config/uclip/config.json` (the default). This setting controls the local API used by the helper. No iOS Shortcut is required.
 
 ## How it works
 
@@ -86,7 +84,7 @@ uclip on Linux ↔ Wayland or X11 clipboard
 uclip on macOS or another Linux computer
 ```
 
-The [Linux helper](iphone/bridge.py) uses [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) to receive iPhone clipboard change notifications. It sends new text to `/v1/ios/push` and listens to `/v1/ios/stream?live=1` for new desktop copies. The helper tracks iPhone clipboard revisions so its own writes do not bounce back to Linux.
+The [Linux helper](iphone/bridge.py) uses [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) to receive iPhone clipboard change notifications. It sends new text to `/v1/ios/push` and listens to `/v1/ios/stream` for new desktop copies. The helper tracks iPhone clipboard revisions so its own writes do not bounce back to Linux.
 
 ## Desktop sync
 

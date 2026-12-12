@@ -16,22 +16,22 @@ const DefaultPort = 8377
 
 // Config stores persistent settings for a uclip node.
 type Config struct {
-	DeviceID         string   `json:"device_id"`
-	DeviceName       string   `json:"device_name"`
-	Port             int      `json:"port"`
-	Mode             string   `json:"mode"` // "tailscale" (default), "relay", or "hybrid"
-	RelayURL         string   `json:"relay_url,omitempty"`
-	Room             string   `json:"room,omitempty"`
-	Secret           string   `json:"secret,omitempty"`
-	StaticPeers      []string `json:"static_peers,omitempty"` // optional host:port list
-	ExcludePeers     []string `json:"exclude_peers,omitempty"`
-	MaxPayloadMB     int      `json:"max_payload_mb"`
-	SyncFiles        bool     `json:"sync_files"`
-	SyncImages       bool     `json:"sync_images"`
-	SyncRemoteApple  bool     `json:"sync_remote_apple"` // macOS: resolve com.apple.is-remote-clipboard (iOS Universal Clipboard)
-	PollIntervalMs   int      `json:"poll_interval_ms"`  // macOS/X11 poll cadence
-	PullOnStart      bool     `json:"pull_on_start"`
-	ShortcutsEnabled bool     `json:"shortcuts_enabled"` // expose /v1/shortcuts/* on tailscale IP for optional iOS fallback
+	DeviceID        string   `json:"device_id"`
+	DeviceName      string   `json:"device_name"`
+	Port            int      `json:"port"`
+	Mode            string   `json:"mode"` // "tailscale" (default), "relay", or "hybrid"
+	RelayURL        string   `json:"relay_url,omitempty"`
+	Room            string   `json:"room,omitempty"`
+	Secret          string   `json:"secret,omitempty"`
+	StaticPeers     []string `json:"static_peers,omitempty"` // optional host:port list
+	ExcludePeers    []string `json:"exclude_peers,omitempty"`
+	MaxPayloadMB    int      `json:"max_payload_mb"`
+	SyncFiles       bool     `json:"sync_files"`
+	SyncImages      bool     `json:"sync_images"`
+	SyncRemoteApple bool     `json:"sync_remote_apple"` // macOS: resolve com.apple.is-remote-clipboard (iOS Universal Clipboard)
+	PollIntervalMs  int      `json:"poll_interval_ms"`  // macOS/X11 poll cadence
+	PullOnStart     bool     `json:"pull_on_start"`
+	IPhoneEnabled   bool     `json:"iphone_enabled"` // local iPhone helper API
 }
 
 // DefaultPath returns ~/.config/uclip/config.json.
@@ -65,18 +65,18 @@ func Default() *Config {
 	var idBuf [8]byte
 	_, _ = rand.Read(idBuf[:])
 	return &Config{
-		DeviceID:         hex.EncodeToString(idBuf[:]),
-		DeviceName:       host,
-		Port:             DefaultPort,
-		Mode:             "tailscale",
-		Room:             "default",
-		MaxPayloadMB:     5,
-		SyncFiles:        false,
-		SyncImages:       false,
-		SyncRemoteApple:  true,
-		PollIntervalMs:   250,
-		PullOnStart:      false,
-		ShortcutsEnabled: true,
+		DeviceID:        hex.EncodeToString(idBuf[:]),
+		DeviceName:      host,
+		Port:            DefaultPort,
+		Mode:            "tailscale",
+		Room:            "default",
+		MaxPayloadMB:    5,
+		SyncFiles:       false,
+		SyncImages:      false,
+		SyncRemoteApple: true,
+		PollIntervalMs:  250,
+		PullOnStart:     false,
+		IPhoneEnabled:   true,
 	}
 }
 
@@ -97,8 +97,20 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg := Default()
-	if err := json.Unmarshal(b, cfg); err != nil {
+	// Honor the old opt-out on upgrades unless iphone_enabled is set.
+	var disk struct {
+		*Config
+		ShortcutsEnabled *bool `json:"shortcuts_enabled"`
+		IPhoneEnabled    *bool `json:"iphone_enabled"`
+	}
+	disk.Config = cfg
+	if err := json.Unmarshal(b, &disk); err != nil {
 		return nil, err
+	}
+	if disk.IPhoneEnabled != nil {
+		cfg.IPhoneEnabled = *disk.IPhoneEnabled
+	} else if disk.ShortcutsEnabled != nil {
+		cfg.IPhoneEnabled = *disk.ShortcutsEnabled
 	}
 	if cfg.Port <= 0 {
 		cfg.Port = DefaultPort

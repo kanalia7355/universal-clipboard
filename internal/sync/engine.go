@@ -297,24 +297,6 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 	return true, nil
 }
 
-// PublishLocal writes to the local clipboard and broadcasts immediately (used by `uclip copy`).
-func (e *Engine) PublishLocal(ctx context.Context, item *protocol.ClipboardItem) error {
-	item.Finalize(e.cfg.DeviceID, runtime.GOOS, e.cfg.DeviceName)
-	e.mu.Lock()
-	e.lastAppliedHash = item.Hash
-	e.lastAppliedAt = time.Now()
-	e.lastLocalHash = item.Hash
-	e.latest = item
-	transports := append([]Transport(nil), e.transports...)
-	e.mu.Unlock()
-
-	if err := e.backend.Write(ctx, item); err != nil {
-		return err
-	}
-	e.broadcast(ctx, transports, item)
-	return nil
-}
-
 func (e *Engine) broadcast(ctx context.Context, transports []Transport, item *protocol.ClipboardItem) {
 	var wg sync.WaitGroup
 	for _, t := range transports {

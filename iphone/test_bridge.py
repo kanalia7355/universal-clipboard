@@ -8,7 +8,7 @@ from pymobiledevice3.remote.core_device.pasteboard_service import (
     text_item,
 )
 
-from iphone.bridge import ORIGIN, Bridge
+from iphone.bridge import Bridge
 
 
 def snapshot(count, *items):
@@ -39,7 +39,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         args = self.client.post.await_args
         self.assertEqual(args.args[0], "/v1/ios/push")
         self.assertEqual(args.kwargs["content"], text.encode())
-        self.assertEqual(args.kwargs["headers"]["X-Uclip-Origin"], ORIGIN)
+        self.assertEqual(
+            args.kwargs["headers"]["Content-Type"], "text/plain;charset=utf-8"
+        )
         self.assertEqual(
             [c.kwargs["data_policy"] for c in self.board.get.await_args_list],
             [POLICY_ALL_PROMISED, POLICY_PROMISE_SECONDARY, POLICY_ALL_PROMISED],

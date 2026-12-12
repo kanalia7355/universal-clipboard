@@ -1,6 +1,5 @@
 dist/
 *.log
 .DS_Store
-ios/UClipIOS/*.xcodeproj/
 .venv/
 __pycache__/

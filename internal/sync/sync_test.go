@@ -209,12 +209,9 @@ func TestEndToEndMeshLinuxMacOSAndIOSContinuity(t *testing.T) {
 		t.Fatalf("Universal Clipboard revert overwrote Linux clipboard! got %q", string(cur.Data))
 	}
 
-	// 4. Direct iOS HTTP fallback push (/v1/ios/push) -> updates Linux AND rebroadcasts to macOS
-	req, _ := http.NewRequest(http.MethodPost, linuxSrv.URL+"/v1/ios/push", strings.NewReader("direct-from-iphone-shortcut"))
-	req.Header.Set("Authorization", "Bearer "+cipher.AuthToken())
-	req.Header.Set("Content-Type", "text/plain;charset=utf-8")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
+	// A local iPhone helper push updates Linux and is also sent to macOS.
+	resp, err := http.Post(linuxSrv.URL+"/v1/ios/push", "text/plain;charset=utf-8", strings.NewReader("from-iphone"))
+	if err != nil || resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("iOS push failed: err=%v status=%v", err, resp)
 	}
 	resp.Body.Close()
@@ -222,77 +219,8 @@ func TestEndToEndMeshLinuxMacOSAndIOSContinuity(t *testing.T) {
 	waitForCondition(t, 2*time.Second, func() bool {
 		l, _ := linuxClip.Read(ctx)
 		m, _ := macClip.Read(ctx)
-		return l != nil && m != nil && string(l.Data) == "direct-from-iphone-shortcut" && string(m.Data) == "direct-from-iphone-shortcut"
-	}, "direct iOS push updates both Linux and macOS")
-
-	// 5. Direct iOS HTTP fallback pull (/v1/ios/pull) & Keyboard JSON endpoint (/v1/ios/latest.json)
-	pullReq, _ := http.NewRequest(http.MethodGet, linuxSrv.URL+"/v1/ios/pull", nil)
-	pullReq.Header.Set("Authorization", "Bearer "+cipher.AuthToken())
-	pullResp, err := http.DefaultClient.Do(pullReq)
-	if err != nil || pullResp.StatusCode != http.StatusOK {
-		t.Fatalf("iOS pull failed: err=%v status=%v", err, pullResp)
-	}
-	pulled, _ := io.ReadAll(pullResp.Body)
-	pullResp.Body.Close()
-	if string(pulled) != "direct-from-iphone-shortcut" {
-		t.Fatalf("iOS pull returned %q", string(pulled))
-	}
-
-	jsonReq, _ := http.NewRequest(http.MethodGet, linuxSrv.URL+"/v1/ios/latest.json", nil)
-	jsonReq.Header.Set("Authorization", "Bearer "+cipher.AuthToken())
-	jsonResp, err := http.DefaultClient.Do(jsonReq)
-	if err != nil || jsonResp.StatusCode != http.StatusOK {
-		t.Fatalf("iOS latest.json failed: err=%v status=%v", err, jsonResp)
-	}
-	jsonBody, _ := io.ReadAll(jsonResp.Body)
-	jsonResp.Body.Close()
-	if !strings.Contains(string(jsonBody), `"has_text":true`) || !strings.Contains(string(jsonBody), "direct-from-iphone-shortcut") {
-		t.Fatalf("unexpected latest.json body: %s", string(jsonBody))
-	}
-
-	// 6. Live SSE stream (/v1/ios/stream) used by UClipKeyboard receives Linux copies immediately
-	streamCtx, streamCancel := context.WithCancel(ctx)
-	defer streamCancel()
-	sReq, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, linuxSrv.URL+"/v1/ios/stream", nil)
-	sReq.Header.Set("Authorization", "Bearer "+cipher.AuthToken())
-	sResp, err := http.DefaultClient.Do(sReq)
-	if err != nil || sResp.StatusCode != http.StatusOK {
-		t.Fatalf("iOS stream failed: err=%v status=%v", err, sResp)
-	}
-	defer sResp.Body.Close()
-
-	streamLine := make(chan string, 4)
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			n, err := sResp.Body.Read(buf)
-			if n > 0 {
-				streamLine <- string(buf[:n])
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-
-	linuxClip.SimulateUserCopy(&protocol.ClipboardItem{
-		Kind:     protocol.KindText,
-		MIMEType: "text/plain;charset=utf-8",
-		Data:     []byte("live-to-ios-keyboard"),
-	})
-
-	deadline := time.After(2 * time.Second)
-	gotLive := false
-	for !gotLive {
-		select {
-		case chunk := <-streamLine:
-			if strings.Contains(chunk, "live-to-ios-keyboard") {
-				gotLive = true
-			}
-		case <-deadline:
-			t.Fatalf("timed out waiting for SSE event on /v1/ios/stream")
-		}
-	}
+		return l != nil && m != nil && string(l.Data) == "from-iphone" && string(m.Data) == "from-iphone"
+	}, "iPhone push updates both Linux and macOS")
 }
 
 func TestEndToEndE2EERelayInlineAndLargeMedia(t *testing.T) {
@@ -376,13 +304,14 @@ func TestLiveIPhoneStreamSkipsSnapshotAndAllowsRepeatedCopy(t *testing.T) {
 
 	phone := func() {
 		t.Helper()
-		item := buildItemFromRawUpload([]byte("same text"), "text/plain", "", "iPhone")
+		item := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("same text")}
+		item.Finalize("phone", "ios", "iPhone")
 		if ok, err := engine.HandleRemoteItem(ctx, item, false); !ok || err != nil {
 			t.Fatalf("phone copy not applied: %v", err)
 		}
 	}
 	phone()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/ios/stream?live=1", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/ios/stream", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,6 +333,37 @@ func TestLiveIPhoneStreamSkipsSnapshotAndAllowsRepeatedCopy(t *testing.T) {
 		}
 		if !strings.Contains(scan.Text(), want) {
 			t.Fatalf("want %q, got %q (%v)", want, scan.Text(), scan.Err())
+		}
+	}
+}
+
+func TestIPhoneHelperRoutes(t *testing.T) {
+	cfg := config.Default()
+	cipher, err := protocol.NewCipher("test", "room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mesh := NewMeshTransport(cfg, nil, cipher, nil, nil)
+	for _, tc := range []struct {
+		method, path, addr, mime string
+		want                     int
+	}{
+		{"GET", "/", "127.0.0.1:1234", "", 404},
+		{"GET", "/v1/ios/pull", "127.0.0.1:1234", "", 404},
+		{"GET", "/v1/ios/latest.json", "127.0.0.1:1234", "", 404},
+		{"POST", "/v1/ios/clipboard", "127.0.0.1:1234", "", 404},
+		{"GET", "/v1/ios/stream", "192.0.2.1:1234", "", 401},
+		{"POST", "/v1/ios/push", "192.0.2.1:1234", "text/plain", 401},
+		{"POST", "/v1/ios/push", "127.0.0.1:1234", "image/png", 415},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("data"))
+		req.RemoteAddr = tc.addr
+		req.Header.Set("Authorization", "Bearer "+cipher.AuthToken())
+		req.Header.Set("Content-Type", tc.mime)
+		w := httptest.NewRecorder()
+		mesh.routes().ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("%s %s: got %d, want %d", tc.method, tc.path, w.Code, tc.want)
 		}
 	}
 }
