@@ -116,7 +116,7 @@ func TestPhoneControlsRejectForegroundDaemon(t *testing.T) {
 	if got, err := config.Load(config.DefaultPath()); err != nil || !got.IPhoneEnabled {
 		t.Fatalf("pause was persisted: %v", err)
 	}
-	for _, args := range [][]string{{"setup"}, {"setup", "--iphone", "--reuse"}} {
+	for _, args := range [][]string{{"setup"}, {"setup", "--iphone", "--reuse"}, {"setup", "--android", "--reuse"}} {
 		if err := runCLI(args...); err == nil || !strings.Contains(err.Error(), "foreground") {
 			t.Errorf("setup without legacy unit %v: %v", args, err)
 		}

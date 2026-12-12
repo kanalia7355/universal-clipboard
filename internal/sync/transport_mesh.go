@@ -33,7 +33,7 @@ type PeerStatus struct {
 }
 
 // MeshTransport handles direct peer-to-peer HTTP clipboard syncing over Tailscale (or static peers)
-// and serves the control and iPhone helper APIs.
+// and serves the control and phone helper APIs.
 type MeshTransport struct {
 	cfg        *config.Config
 	engine     *Engine
@@ -449,7 +449,11 @@ func (m *MeshTransport) routes() http.Handler {
 
 	if m.cfg.IPhoneEnabled {
 		mux.HandleFunc("POST /v1/ios/push", m.handleIOSPush)
-		mux.HandleFunc("GET /v1/ios/stream", m.handleIOSStream)
+		mux.HandleFunc("GET /v1/ios/stream", m.handlePhoneStream)
+	}
+	if m.cfg.AndroidEnabled {
+		mux.HandleFunc("POST /v1/android/push", m.handleAndroidPush)
+		mux.HandleFunc("GET /v1/android/stream", m.handlePhoneStream)
 	}
 	return mux
 }
@@ -558,7 +562,7 @@ func (m *MeshTransport) handleClipboardLatest(w http.ResponseWriter, r *http.Req
 }
 
 // Subscribe before acknowledging the connection. Never replay an old copy on reconnect.
-func (m *MeshTransport) handleIOSStream(w http.ResponseWriter, r *http.Request) {
+func (m *MeshTransport) handlePhoneStream(w http.ResponseWriter, r *http.Request) {
 	if !isLoopback(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -606,6 +610,15 @@ func (m *MeshTransport) handleIOSStream(w http.ResponseWriter, r *http.Request) 
 }
 
 func (m *MeshTransport) handleIOSPush(w http.ResponseWriter, r *http.Request) {
+	m.handlePhonePush(w, r, "ios-coredevice", "ios", "iPhone (CoreDevice)")
+}
+
+func (m *MeshTransport) handleAndroidPush(w http.ResponseWriter, r *http.Request) {
+	m.handlePhonePush(w, r, "android-adb", "android", "Android (ADB)")
+}
+
+// The origin keeps each phone bridge from receiving its own copies back.
+func (m *MeshTransport) handlePhonePush(w http.ResponseWriter, r *http.Request, device, platform, origin string) {
 	if !isLoopback(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -625,7 +638,7 @@ func (m *MeshTransport) handleIOSPush(w http.ResponseWriter, r *http.Request) {
 	}
 
 	item := &protocol.ClipboardItem{Kind: protocol.KindText, Data: data}
-	item.Finalize("ios-coredevice", "ios", "iPhone (CoreDevice)")
+	item.Finalize(device, platform, origin)
 	if _, err := m.engine.HandleRemoteItem(r.Context(), item, true); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

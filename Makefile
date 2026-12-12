@@ -1,4 +1,4 @@
-.PHONY: build build-all test test-iphone install clean
+.PHONY: build build-all test test-iphone test-android android-server install clean
 
 BUILD_FLAGS := -trimpath -ldflags="-s -w"
 DIST := dist
@@ -21,6 +21,12 @@ test:
 
 test-iphone:
 	go test -race ./internal/iphone
+
+test-android:
+	go test -race ./internal/android
+
+android-server:
+	internal/android/server/build.sh
 
 install:
 	GOBIN="$(BINDIR)" go install $(BUILD_FLAGS) ./cmd/uclip

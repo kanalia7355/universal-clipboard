@@ -2,7 +2,9 @@
 
 # UClip
 
-Copy plain text on an iPhone and paste it on Linux, or copy on Linux and tap **Paste** on iPhone. Use the normal system clipboards. The iPhone needs no app, custom keyboard, Mac, or Tailscale connection.
+Copy plain text on an iPhone or Android phone and paste it on Linux, or copy on Linux and paste on the phone. Use the normal system clipboards. The phone needs no app, custom keyboard, Mac, or Tailscale connection. With both phones paired, copies also flow between them through Linux.
+
+For Android, jump to [Linux and Android setup](#linux-and-android-setup).
 
 UClip can also [sync Linux and macOS desktops](#desktop-sync) over Tailscale or a self-hosted relay.
 
@@ -39,11 +41,52 @@ journalctl --user -u uclip -f
 
 Once you see **Ready for native text copy and paste**, copy a sentence in Notes and paste it into a Linux editor. Try a different sentence in the other direction. Press **Ctrl+C** to leave the log viewer. Sync keeps running.
 
+## Linux and Android setup
+
+Android 10 or newer works over USB or Wi-Fi through adb. You'll need Go 1.26+, `adb`, and either `wl-clipboard` for Wayland or `xclip` for X11. On Arch Linux or Omarchy with Wayland, run
+
+```bash
+sudo pacman -S --needed go wl-clipboard android-tools
+```
+
+Only allow USB debugging for a computer you trust. It grants that computer broad control of the phone, and copied text can reach your configured UClip peers.
+
+```bash
+go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
+uclip setup --android --wifi
+```
+
+1. On the phone, open **Settings → About phone** and tap **Build number** seven times. Then turn on **Settings → System → Developer options → USB debugging**.
+2. Connect the phone by USB with a data cable. Setup waits up to two minutes. Unlock the phone and tap **Allow** on the USB debugging prompt. Check **Always allow from this computer** so the service can reconnect on its own.
+3. After setup finishes, unplug the phone for Wi-Fi sync. Keep both devices on the same network.
+
+Use `--wifi` only on trusted networks. It enables adb over TCP until reboot, even when sync is paused. On Android 11 or newer, prefer **Wireless debugging**.
+
+For **USB setup**, omit `--wifi`. UClip can also use an existing wireless adb connection to the same phone. With `--wifi`, setup runs `adb tcpip 5555` and saves the phone's address. Android turns this off when the phone restarts, so plug it in and rerun `uclip setup --android --wifi` after a reboot. For Android 11+ **Wireless debugging**, first run `uclip setup --android` with the USB cable connected. Then pair with `adb pair` and connect wirelessly with `adb connect`. UClip checks the hardware serial on every connection. `--reuse` keeps the saved connection settings and skips USB enrollment.
+
+Android sync runs inside the main `uclip` service, so there is no separate service. Each time the phone connects, UClip copies a small [clipboard helper](internal/android/server/src/dev/uclip/Server.java) to `/data/local/tmp` and runs it as the adb shell user, the same way scrcpy does. The shell user may read the clipboard in the background. The helper stops when the connection closes. Its file stays in the temporary directory. Like the iPhone bridge, the [Android bridge](internal/android) pushes phone copies to `/v1/android/push` and receives new desktop copies from `/v1/android/stream`. Both endpoints accept only loopback connections.
+
+On Android 12 and newer, the phone shows **Shell pasted from your clipboard** once for each new copy UClip picks up. To hide it, turn off **Settings → Privacy → Show clipboard access**, or run `adb shell settings put secure clipboard_show_access_notifications 0`. This hides the notice for every app, not just UClip. Follow the connection with
+
+```bash
+journalctl --user -u uclip -f
+```
+
+Once you see **android: connected via USB, ready for copy and paste** (or Wi-Fi), copy a sentence on the phone and paste it into a Linux editor. Try a different sentence in the other direction.
+
+To pause only Android sync, run `uclip stop --android`. Run `uclip start --android` to resume.
+
+`uclip upgrade` keeps the pairing, which lives in `~/.config/uclip/android.json`. To forget the phone on Linux, pause Android sync and remove that file. To revoke access, turn off **USB debugging** or tap **Revoke USB debugging authorizations** on the phone.
+
+**Xiaomi, Redmi and POCO phones (HyperOS, MIUI).** These phones hide other apps' copies from adb, so phone-to-computer sync needs Xiaomi's own read-clipboard permission. Setup grants it with `adb shell appops set com.android.shell 10053 allow` and prints a line saying so. To undo it, run the same command with `ignore` instead of `allow`.
+
+**Troubleshooting.** If the log stays on **android: waiting for the paired phone**, run `adb devices`. A phone listed as `unauthorized` needs the prompt accepted. One listed as `offline` needs reconnecting. A missing Wi-Fi phone usually restarted or changed networks, so plug it in and rerun setup. After repeated adb or helper startup failures, UClip waits up to a minute between retries. The helper syncs plain text up to 256 KiB or your configured limit, whichever is smaller. It skips clips marked sensitive by Android apps.
+
 ## Start and stop sync
 
-Run `uclip stop` to stop background sync, including iPhone sync. Run `uclip start` to resume without pairing again. Both commands leave your login settings and any standalone relay unchanged. If you started `uclip up` in the foreground, press **Ctrl+C** in that terminal.
+Run `uclip stop` to stop background sync, including iPhone and Android sync. Run `uclip start` to resume without pairing again. Both commands leave your login settings and any standalone relay unchanged. If you started `uclip up` in the foreground, press **Ctrl+C** in that terminal before running `uclip setup` or changing phone sync settings. A service restart cannot apply settings to a foreground process.
 
-To pause iPhone sync and keep desktops syncing, run `uclip stop --iphone`. Resume it with `uclip start --iphone`, which also starts the desktop service if stopped. Stop any foreground daemon first. The pause survives login because it sets `iphone_enabled` in `~/.config/uclip/config.json`.
+To pause one phone and keep the rest syncing, run `uclip stop --iphone` or `uclip stop --android`. Resume it with `uclip start --iphone` or `uclip start --android`. Resuming starts the desktop service if stopped. The pause survives login because it sets `iphone_enabled` or `android_enabled` in `~/.config/uclip/config.json`.
 
 ### Manage iPhone sync
 
@@ -70,7 +113,7 @@ Starting with v0.3.0, run `uclip upgrade --check` to check for a newer stable re
 
 **Upgrading from v0.3.0?** An upgrade keeps the separate iPhone service and its current state. Run `uclip setup` to move an active, enabled service into the desktop daemon and preserve its Wi-Fi setting. A stopped or disabled service stays that way. To explicitly migrate it, run `uclip setup --iphone --reuse --wifi` (omit `--wifi` for USB only). If you paused sync in UClip, setup preserves the pause until `uclip start --iphone`.
 
-For foreground debugging, run `uclip stop`, then `uclip up --external-iphone`. In another terminal, run `uclip iphone` with `--wifi` if needed. Keep the daemon running while the bridge uses its local API. Custom `--config` paths, `--port` and `--listen` overrides skip the built-in phone bridge.
+For foreground debugging, run `uclip stop`, then `uclip up --external-iphone`. In another terminal, run `uclip iphone` with `--wifi` if needed. Keep the daemon running while the bridge uses its local API. Custom `--config` paths, `--port` and `--listen` overrides skip both built-in phone bridges.
 
 ### Troubleshooting
 
@@ -115,9 +158,9 @@ Generate a shared secret once with `uclip keygen`. On each desktop, set `mode`, 
 ```bash
 uclip version       # Print the installed CLI version
 uclip setup --help  # Show service setup options
-uclip start         # Resume background sync (--iphone also enables iPhone sync)
+uclip start         # Resume background sync (--iphone or --android also enables that phone)
 uclip stop          # Stop background sync until started again or next login
-                    # (--iphone: pause one phone, also after login)
+                    # (--iphone or --android: pause one phone, also after login)
 uclip up            # Run sync in the foreground (Ctrl+C to stop)
 uclip status        # Show daemon health, peers, and sync counts
 uclip peers         # List Tailscale peers
@@ -134,4 +177,4 @@ Desktop sync also supports experimental image and file transfers with `uclip up 
 
 ## Development
 
-`make build` produces `dist/uclip`. Run `make test` for the full Go test suite with race detection or `make test-iphone` for just the bridge tests. Both use simulated devices and require no phone.
+`make build` produces `dist/uclip`. The Android helper ships prebuilt as `internal/android/uclip-server.dex`. After changing its Java source, run `make android-server`, using JDK 17, Android SDK platform 36 and build-tools 36.0.0. Run `make test` for the full Go test suite with race detection, or `make test-iphone` or `make test-android` for one bridge's tests. Both use simulated devices and require no phone.

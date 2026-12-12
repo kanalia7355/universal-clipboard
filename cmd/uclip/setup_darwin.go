@@ -52,8 +52,8 @@ func manageService(action string) error {
 func setupFlags() []cli.Flag           { return nil }
 func addPlatformCommands(*cli.Command) {}
 
-func setPhoneSync(string) error {
-	return errors.New("--iphone controls phone sync, which runs only on Linux")
+func setPhoneSync(string, bool, bool) error {
+	return errors.New("--iphone and --android control phone sync, which runs only on Linux")
 }
 
 func runSetup(_ context.Context, c *cli.Command) error {
