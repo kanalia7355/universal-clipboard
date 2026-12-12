@@ -4,6 +4,7 @@ package clipboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,11 +36,26 @@ func (b *linuxBackend) Close() error { return nil }
 
 var imageTypes = []string{"image/gif", "image/png", "image/jpeg", "image/webp"}
 
+var errSelectionTooLarge = errors.New("clipboard selection exceeds payload limit")
+
 // Read only the selected representation. Keep image/file priority when
 // a file manager also advertises a text fallback.
 func (b *linuxBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error) {
+	item, err := b.read(ctx)
+	if errors.Is(err, errSelectionTooLarge) {
+		return nil, nil
+	}
+	return item, err
+}
+
+func (b *linuxBackend) read(ctx context.Context) (*protocol.ClipboardItem, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	// X11 format enumeration omits non-MIME targets, including the
+	// password-manager marker. Check the selection itself before reading.
+	if sensitive, err := native.Sensitive(ctx); err != nil || sensitive {
+		return nil, err
+	}
 	formats, err := native.Formats(ctx)
 	if err != nil {
 		return nil, err
@@ -53,13 +69,18 @@ func (b *linuxBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error
 		}
 		offered[name] = f
 	}
+	var skip error
 	read := func(mime string, limit int) []byte {
 		f, ok := offered[mime]
 		if !ok {
 			return nil
 		}
 		data, err := native.Read(ctx, f)
-		if err != nil || len(data) > limit {
+		if len(data) > limit {
+			skip = errSelectionTooLarge
+			return nil
+		}
+		if err != nil {
 			return nil
 		}
 		return data
@@ -83,7 +104,7 @@ func (b *linuxBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error
 			return &protocol.ClipboardItem{Kind: protocol.KindText, MIMEType: "text/plain;charset=utf-8", Data: data, HTML: string(read("text/html", 1<<20))}, nil
 		}
 	}
-	return nil, nil
+	return nil, skip
 }
 
 func (b *linuxBackend) Write(ctx context.Context, item *protocol.ClipboardItem) error {
@@ -159,15 +180,21 @@ func (b *linuxBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
 }
 
 func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
-	ticker := time.NewTicker(b.opts.PollInterval)
-	defer ticker.Stop()
+	delay := b.opts.PollInterval
 	var last string
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			item, err := b.Read(ctx)
+		case <-time.After(delay):
+			item, err := b.read(ctx)
+			// The native reader returns a complete representation. Avoid
+			// repeatedly materializing an oversized selection at full speed.
+			if errors.Is(err, errSelectionTooLarge) {
+				delay = max(b.opts.PollInterval, 2*time.Second)
+				continue
+			}
+			delay = b.opts.PollInterval
 			if err != nil || item == nil {
 				continue
 			}

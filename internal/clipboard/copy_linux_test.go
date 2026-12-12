@@ -3,10 +3,13 @@ package clipboard
 import (
 	"bufio"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"testing"
 	"time"
+
+	native "golang.design/x/clipboard"
 )
 
 func TestCopyRequiresPrivateRuntimeDir(t *testing.T) {
@@ -85,5 +88,17 @@ func TestNativeX11Copy(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("clipboard change missed")
+	}
+	if _, err := native.WriteAll(ctx, native.Item{Format: native.FmtText, Bytes: []byte("private")}, native.Item{Format: native.Register("x-kde-passwordManagerHint"), Bytes: []byte("secret")}); err != nil {
+		t.Fatal(err)
+	}
+	if item, err := backend.Read(ctx); err != nil || item != nil {
+		t.Fatalf("sensitive item should be ignored, got item=%t, err=%v", item != nil, err)
+	}
+	if _, err := native.Write(ctx, native.FmtText, make([]byte, 129)); err != nil {
+		t.Fatal(err)
+	}
+	if item, err := backend.(*linuxBackend).read(ctx); item != nil || !errors.Is(err, errSelectionTooLarge) {
+		t.Fatalf("oversize item should throttle polling, got item=%t, err=%v", item != nil, err)
 	}
 }
