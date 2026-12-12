@@ -1,0 +1,329 @@
+package sync
+
+import (
+	"context"
+	"log"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/narasaka/universal-clipboard/internal/clipboard"
+	"github.com/narasaka/universal-clipboard/internal/config"
+	"github.com/narasaka/universal-clipboard/internal/protocol"
+)
+
+// Transport delivers outbound clipboard updates to peers or a relay.
+type Transport interface {
+	Name() string
+	Publish(ctx context.Context, item *protocol.ClipboardItem) error
+}
+
+// Engine coordinates local clipboard monitoring, echo suppression,
+// Apple Universal Clipboard revert protection, and multi-transport fan-out.
+type Engine struct {
+	cfg     *config.Config
+	backend clipboard.Backend
+	logger  *log.Logger
+
+	mu                sync.RWMutex
+	transports        []Transport
+	subscribers       map[chan *protocol.ClipboardItem]struct{}
+	latest            *protocol.ClipboardItem
+	lastLocalHash     string
+	lastAppliedHash   string
+	lastAppliedAt     time.Time
+	lastWasContinuity bool
+	preContinuityHash string
+	lastContinuityAt  time.Time
+	stats             EngineStats
+}
+
+// EngineStats tracks runtime metrics for `uclip status`.
+type EngineStats struct {
+	StartedAt        time.Time `json:"started_at"`
+	SentCount        int64     `json:"sent_count"`
+	ReceivedCount    int64     `json:"received_count"`
+	ContinuityCount  int64     `json:"continuity_count"`
+	SuppressedEchoes int64     `json:"suppressed_echoes"`
+	LastSyncAt       time.Time `json:"last_sync_at,omitempty"`
+	LastOrigin       string    `json:"last_origin,omitempty"`
+	LastKind         string    `json:"last_kind,omitempty"`
+	LastBytes        int       `json:"last_bytes,omitempty"`
+}
+
+// NewEngine creates a clipboard synchronization engine.
+func NewEngine(cfg *config.Config, backend clipboard.Backend, logger *log.Logger) *Engine {
+	if logger == nil {
+		logger = log.Default()
+	}
+	return &Engine{
+		cfg:         cfg,
+		backend:     backend,
+		logger:      logger,
+		subscribers: make(map[chan *protocol.ClipboardItem]struct{}),
+		stats:       EngineStats{StartedAt: time.Now()},
+	}
+}
+
+// Subscribe returns a channel that receives clipboard updates (used by /v1/ios/stream SSE).
+func (e *Engine) Subscribe() (<-chan *protocol.ClipboardItem, func()) {
+	ch := make(chan *protocol.ClipboardItem, 8)
+	e.mu.Lock()
+	e.subscribers[ch] = struct{}{}
+	e.mu.Unlock()
+	unsub := func() {
+		e.mu.Lock()
+		delete(e.subscribers, ch)
+		e.mu.Unlock()
+	}
+	return ch, unsub
+}
+
+func (e *Engine) notifySubscribersLocked(item *protocol.ClipboardItem) {
+	if item == nil {
+		return
+	}
+	for ch := range e.subscribers {
+		select {
+		case ch <- item:
+		default:
+		}
+	}
+}
+
+// AddTransport registers an outbound sync transport (mesh, relay, etc.).
+func (e *Engine) AddTransport(t Transport) {
+	e.mu.Lock()
+	e.transports = append(e.transports, t)
+	e.mu.Unlock()
+}
+
+// Latest returns the most recent synchronized clipboard item.
+func (e *Engine) Latest() *protocol.ClipboardItem {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.latest == nil {
+		return nil
+	}
+	cp := *e.latest
+	cp.Data = append([]byte(nil), e.latest.Data...)
+	return &cp
+}
+
+// Stats returns a snapshot of sync statistics.
+func (e *Engine) Stats() EngineStats {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.stats
+}
+
+// BackendName returns the active OS clipboard backend name.
+func (e *Engine) BackendName() string {
+	return e.backend.Name()
+}
+
+// Run watches the local clipboard until ctx is canceled.
+func (e *Engine) Run(ctx context.Context) error {
+	// Seed initial clipboard hash so startup does not spuriously broadcast stale content.
+	if initItem, err := e.backend.Read(ctx); err == nil && initItem != nil {
+		initItem.Finalize(e.cfg.DeviceID, runtime.GOOS, e.cfg.DeviceName)
+		e.mu.Lock()
+		e.lastLocalHash = initItem.Hash
+		e.latest = initItem
+		e.mu.Unlock()
+	}
+
+	events, err := e.backend.Watch(ctx)
+	if err != nil {
+		return err
+	}
+
+	e.logger.Printf("watching local clipboard via %s", e.backend.Name())
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev, ok := <-events:
+			if !ok {
+				return nil
+			}
+			e.handleLocalEvent(ctx, ev)
+		}
+	}
+}
+
+func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent) {
+	item := ev.Item
+	if item == nil {
+		var err error
+		item, err = e.backend.Read(ctx)
+		if err != nil {
+			e.logger.Printf("clipboard read error: %v", err)
+			return
+		}
+		if item == nil {
+			return
+		}
+	}
+	if len(item.Data) == 0 {
+		return
+	}
+
+	originOS := runtime.GOOS
+	originName := e.cfg.DeviceName
+	if item.ViaContinuity {
+		originOS = "ios"
+		originName = e.cfg.DeviceName + " (via Apple Universal Clipboard)"
+	}
+	item.Finalize(e.cfg.DeviceID, originOS, originName)
+
+	e.mu.Lock()
+	// 1. Suppress echo of an item we just applied from a remote peer.
+	if item.Hash == e.lastAppliedHash && time.Since(e.lastAppliedAt) < 15*time.Second {
+		e.stats.SuppressedEchoes++
+		e.mu.Unlock()
+		return
+	}
+	// 2. Suppress exact duplicate of the current local clipboard.
+	if item.Hash == e.lastLocalHash {
+		e.mu.Unlock()
+		return
+	}
+	// 3. Guard against Apple Universal Clipboard's ~2-minute automatic pasteboard reversion:
+	// When iOS copies B, macOS exposes B via com.apple.is-remote-clipboard, and ~2 min later
+	// macOS may automatically revert NSPasteboard back to the old local Mac clipboard A.
+	if e.lastWasContinuity && !item.ViaContinuity &&
+		e.preContinuityHash != "" && item.Hash == e.preContinuityHash &&
+		time.Since(e.lastContinuityAt) < 5*time.Minute {
+		e.logger.Printf("ignoring Apple Universal Clipboard expiration revert to previous local hash %.8s", item.Hash)
+		e.lastWasContinuity = false
+		e.lastLocalHash = item.Hash
+		e.mu.Unlock()
+		return
+	}
+
+	prevHash := e.lastLocalHash
+	e.lastLocalHash = item.Hash
+	if item.ViaContinuity {
+		e.preContinuityHash = prevHash
+		e.lastWasContinuity = true
+		e.lastContinuityAt = time.Now()
+		e.stats.ContinuityCount++
+	} else {
+		e.lastWasContinuity = false
+		e.preContinuityHash = ""
+	}
+	e.latest = item
+	e.notifySubscribersLocked(item)
+	e.stats.SentCount++
+	e.stats.LastSyncAt = time.Now()
+	e.stats.LastOrigin = item.OriginName
+	e.stats.LastKind = string(item.Kind)
+	e.stats.LastBytes = len(item.Data)
+	transports := append([]Transport(nil), e.transports...)
+	e.mu.Unlock()
+
+	src := "local"
+	if item.ViaContinuity {
+		src = "iOS/Continuity"
+	}
+	e.logger.Printf("captured %s clipboard [%s %s, %d bytes, hash %.8s] -> broadcasting to %d transport(s)",
+		src, item.Kind, item.MIMEType, len(item.Data), item.Hash, len(transports))
+
+	e.broadcast(ctx, transports, item)
+}
+
+// HandleRemoteItem validates and applies an incoming clipboard update from a peer, relay, or iOS client.
+// If rebroadcast is true (e.g. direct iOS HTTP push), it also fans out to other peers.
+func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardItem, rebroadcast bool) (bool, error) {
+	if item == nil || len(item.Data) == 0 {
+		return false, nil
+	}
+	if item.Hash == "" {
+		item.Hash = protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
+	}
+
+	e.mu.Lock()
+	if item.OriginID != "" && item.OriginID == e.cfg.DeviceID {
+		e.mu.Unlock()
+		return false, nil
+	}
+	if item.Hash == e.lastLocalHash || item.Hash == e.lastAppliedHash {
+		e.mu.Unlock()
+		return false, nil
+	}
+	// Reject stale out-of-order updates (allow 500ms clock skew tolerance)
+	if e.latest != nil && item.Timestamp > 0 && e.latest.Timestamp > 0 &&
+		item.Timestamp+int64(500*time.Millisecond) < e.latest.Timestamp {
+		e.mu.Unlock()
+		return false, nil
+	}
+
+	// Pre-mark hash before writing so the OS watcher immediately recognizes it as our own write.
+	e.lastAppliedHash = item.Hash
+	e.lastAppliedAt = time.Now()
+	e.lastLocalHash = item.Hash
+	e.lastWasContinuity = false
+	e.latest = item
+	e.notifySubscribersLocked(item)
+	e.stats.ReceivedCount++
+	e.stats.LastSyncAt = time.Now()
+	e.stats.LastOrigin = item.OriginName
+	e.stats.LastKind = string(item.Kind)
+	e.stats.LastBytes = len(item.Data)
+	transports := append([]Transport(nil), e.transports...)
+	e.mu.Unlock()
+
+	if err := e.backend.Write(ctx, item); err != nil {
+		e.logger.Printf("clipboard write error: %v", err)
+		return false, err
+	}
+
+	// Refresh applied timestamp after write completes so Wayland watch events right after wl-copy are suppressed.
+	e.mu.Lock()
+	e.lastAppliedAt = time.Now()
+	e.mu.Unlock()
+
+	e.logger.Printf("applied remote clipboard from %s (%s) [%s %s, %d bytes, hash %.8s]",
+		item.OriginName, item.OriginOS, item.Kind, item.MIMEType, len(item.Data), item.Hash)
+
+	if rebroadcast && len(transports) > 0 {
+		e.broadcast(ctx, transports, item)
+	}
+	return true, nil
+}
+
+// PublishLocal writes to the local clipboard and broadcasts immediately (used by `uclip copy`).
+func (e *Engine) PublishLocal(ctx context.Context, item *protocol.ClipboardItem) error {
+	item.Finalize(e.cfg.DeviceID, runtime.GOOS, e.cfg.DeviceName)
+	e.mu.Lock()
+	e.lastAppliedHash = item.Hash
+	e.lastAppliedAt = time.Now()
+	e.lastLocalHash = item.Hash
+	e.latest = item
+	transports := append([]Transport(nil), e.transports...)
+	e.mu.Unlock()
+
+	if err := e.backend.Write(ctx, item); err != nil {
+		return err
+	}
+	e.broadcast(ctx, transports, item)
+	return nil
+}
+
+func (e *Engine) broadcast(ctx context.Context, transports []Transport, item *protocol.ClipboardItem) {
+	var wg sync.WaitGroup
+	for _, t := range transports {
+		wg.Add(1)
+		go func(tr Transport) {
+			defer wg.Done()
+			pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			if err := tr.Publish(pctx, item); err != nil {
+				e.logger.Printf("transport %s publish error: %v", tr.Name(), err)
+			}
+		}(t)
+	}
+	wg.Wait()
+}
