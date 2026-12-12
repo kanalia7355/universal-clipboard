@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"testing"
@@ -26,6 +27,55 @@ func TestCopyRequiresPrivateRuntimeDir(t *testing.T) {
 	}
 	if path := copySocket(); path != "" {
 		t.Fatalf("using shared directory %q", path)
+	}
+}
+
+// Simulate X accepting a connection and freezing before its setup reply.
+// Both the initial caller and the next operation must be cancellable.
+func TestStalledX11Handshake(t *testing.T) {
+	path := t.TempDir() + "/display:0"
+	t.Setenv("DISPLAY", path)
+	t.Setenv("XAUTHORITY", path+".unused")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	listener.SetDeadline(time.Now().Add(2 * time.Second))
+	b := &linuxBackend{x11: &xOwner{opening: make(chan struct{}, 1)}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.Read(ctx)
+		done <- err
+	}()
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("read stuck during handshake")
+	}
+	writeCtx, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer stop()
+	err = b.Write(writeCtx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("test")})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("write while handshake stalled: %v", err)
+	}
+	conn.Close()
+	select {
+	case b.x11.opening <- struct{}{}:
+		<-b.x11.opening
+	case <-time.After(time.Second):
+		t.Fatal("failed handshake prevented a new connection")
 	}
 }
 
@@ -104,8 +154,17 @@ func TestNativeX11Copy(t *testing.T) {
 	if _, err := native.Write(ctx, native.FmtText, make([]byte, 129)); err != nil {
 		t.Fatal(err)
 	}
-	if item, err := backend.(*linuxBackend).read(ctx); item != nil || !errors.Is(err, errSelectionTooLarge) {
+	if item, slow, err := backend.(*linuxBackend).readX11(ctx); !slow || item != nil || !errors.Is(err, errSelectionTooLarge) {
 		t.Fatalf("oversize item should throttle polling, got item=%t, err=%v", item != nil, err)
+	}
+	// Deliver a useful text fallback immediately but avoid repeatedly
+	// asking the owner to encode a large image at the normal poll rate.
+	if _, err := native.WriteAll(ctx, native.Item{Format: native.Register("image/jpeg"), Bytes: make([]byte, 129)}, native.Item{Format: native.FmtText, Bytes: []byte("caption")}); err != nil {
+		t.Fatal(err)
+	}
+	images := linuxBackend{x11: backend.(*linuxBackend).x11, opts: Options{MaxBytes: 128, SyncImages: true}}
+	if item, slow, err := images.readX11(ctx); err != nil || item == nil || string(item.Data) != "caption" || !slow {
+		t.Fatalf("oversized image fallback: item=%v slow=%t err=%v", item, slow, err)
 	}
 	for _, stale := range []string{"missing", "refused"} {
 		t.Run(stale, func(t *testing.T) {

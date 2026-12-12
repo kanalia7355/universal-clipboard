@@ -141,21 +141,23 @@ func (s *xSelection) readProperty(prop x.Atom, limit int) ([]byte, error) {
 	}
 }
 
-func (b *linuxBackend) readX11(ctx context.Context) (*protocol.ClipboardItem, error) {
-	s, err := openSelection()
+func (b *linuxBackend) readX11(ctx context.Context) (*protocol.ClipboardItem, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	s, err := b.x11.open(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer s.Close()
 	stop := context.AfterFunc(ctx, s.Close)
 	defer stop()
 	owner, err := x.GetSelectionOwner(s.Conn, s.clipboard).Reply()
 	if err != nil || owner.Owner == 0 {
-		return nil, err
+		return nil, false, err
 	}
 	raw, err := s.receive(s.targets, 4096)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	offered := make(map[string]x.Atom)
 	for len(raw) >= 4 {
@@ -163,15 +165,16 @@ func (b *linuxBackend) readX11(ctx context.Context) (*protocol.ClipboardItem, er
 		raw = raw[4:]
 		atom, err := x.GetAtomName(s.Conn, id).Reply()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		name := strings.ToLower(atom.Name)
 		if sensitiveFormat(name) {
-			return nil, nil
+			return nil, false, nil
 		}
 		offered[name] = id
 	}
-	return b.selected(func(mime string, limit int) ([]byte, error) {
+	var oversized bool
+	item, err := b.selected(func(mime string, limit int) ([]byte, error) {
 		id, ok := offered[mime]
 		if !ok {
 			return nil, nil
@@ -180,13 +183,51 @@ func (b *linuxBackend) readX11(ctx context.Context) (*protocol.ClipboardItem, er
 		if err != nil || current.Owner != owner.Owner {
 			return nil, err
 		}
-		return s.receive(id, limit)
+		data, err := s.receive(id, limit)
+		if errors.Is(err, errSelectionTooLarge) {
+			oversized = true
+		}
+		return data, err
 	})
+	return item, oversized, err
 }
 
 type xOwner struct {
-	mu     sync.Mutex
-	active *xSelection
+	opening chan struct{}
+	mu      sync.Mutex
+	active  *xSelection
+}
+
+// xgb cannot cancel a connection handshake. Bound the caller's wait and
+// allow at most one blocked opener, even if the server never recovers.
+func (o *xOwner) open(ctx context.Context) (*xSelection, error) {
+	select {
+	case o.opening <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	type result struct {
+		s   *xSelection
+		err error
+	}
+	done := make(chan result)
+	go func() {
+		defer func() { <-o.opening }()
+		s, err := openSelection()
+		select {
+		case done <- result{s, err}:
+		case <-ctx.Done():
+			if s != nil {
+				s.Close()
+			}
+		}
+	}()
+	select {
+	case r := <-done:
+		return r.s, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (o *xOwner) close() {
@@ -198,11 +239,15 @@ func (o *xOwner) close() {
 	}
 }
 
-func (o *xOwner) publish(mimes []string, data []byte) error {
-	s, err := openSelection()
+func (o *xOwner) publish(ctx context.Context, mimes []string, data []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	s, err := o.open(ctx)
 	if err != nil {
 		return err
 	}
+	stop := context.AfterFunc(ctx, s.Close)
+	defer stop()
 	formats := make(map[x.Atom]bool)
 	for _, name := range mimes {
 		atom, err := s.atom(name)
@@ -217,6 +262,9 @@ func (o *xOwner) publish(mimes []string, data []byte) error {
 	if err := x.SetSelectionOwnerChecked(s.Conn, s.win, s.clipboard, x.TimeCurrentTime).Check(); err != nil {
 		s.Close()
 		return err
+	}
+	if !stop() {
+		return ctx.Err()
 	}
 	o.active = s
 	go func() {
@@ -248,8 +296,8 @@ func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
 		xgb.Put32(targets[i:], uint32(id))
 		i += 4
 	}
-	cleared := false
-	for !cleared || len(pending) > 0 {
+	var expiry *time.Timer
+	for expiry == nil || len(pending) > 0 {
 		event, err := s.WaitForEvent()
 		if err != nil {
 			continue // the requestor may have exited mid-transfer
@@ -263,9 +311,8 @@ func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
 			if len(pending) == 0 {
 				return
 			}
-			if !cleared {
-				cleared = true
-				expiry := time.AfterFunc(3*time.Second, s.Close)
+			if expiry == nil {
+				expiry = time.AfterFunc(3*time.Second, s.Close)
 				defer expiry.Stop()
 			}
 		case x.SelectionRequestEvent:
@@ -274,7 +321,7 @@ func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
 				prop = ev.Target
 			}
 			switch {
-			case cleared:
+			case expiry != nil:
 				prop = x.AtomNone // Refuse requests that raced the ownership change.
 			case ev.Target == s.targets:
 				x.ChangeProperty(s.Conn, x.PropModeReplace, ev.Requestor, prop, x.AtomAtom, 32, uint32(len(targets)/4), targets)
@@ -297,6 +344,9 @@ func (s *xSelection) serve(formats map[x.Atom]bool, data []byte) {
 			part, ok := pending[k]
 			if !ok || ev.State != x.PropertyDelete {
 				continue
+			}
+			if expiry != nil {
+				expiry.Reset(3 * time.Second)
 			}
 			chunk := data[part.offset:min(len(data), part.offset+s.chunk)]
 			x.ChangeProperty(s.Conn, x.PropModeReplace, k.win, k.prop, part.target, 8, uint32(len(chunk)), chunk)
