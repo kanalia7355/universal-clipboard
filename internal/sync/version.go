@@ -2,11 +2,19 @@ package sync
 
 import "runtime/debug"
 
-// Version is the Go module version shared by the CLI, daemon and relay.
+// Version is shared by the CLI, daemon and relay. A versioned go install
+// supplies the published module version. Local builds can otherwise report
+// the previous tag or a VCS pseudo-version while preparing a release.
 var Version = func() string {
+	const release = "v0.3.0"
 	info, ok := debug.ReadBuildInfo()
 	if !ok || info.Main.Version == "" || info.Main.Version == "(devel)" {
-		return "dev"
+		return release
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs" {
+			return release
+		}
 	}
 	return info.Main.Version
 }()

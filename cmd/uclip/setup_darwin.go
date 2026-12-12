@@ -1,7 +1,7 @@
 package main
 
 import (
-	"flag"
+	"context"
 	"fmt"
 	"html"
 	"os"
@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/urfave/cli/v3"
 )
 
 const agentLabel = "dev.narasaka.uclip"
@@ -45,12 +47,11 @@ func manageService(action string) error {
 	return runCommand("launchctl", "bootstrap", domain, path)
 }
 
-func runSetup(args []string) error {
-	fs := flag.NewFlagSet("setup", flag.ExitOnError)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
+func setupFlags() []cli.Flag           { return nil }
+func addPlatformCommands(*cli.Command) {}
+
+func runSetup(_ context.Context, c *cli.Command) error {
+	if c.NArg() != 0 {
 		return fmt.Errorf("usage: uclip setup")
 	}
 	bin, err := os.Executable()

@@ -1,34 +1,37 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/urfave/cli/v3"
+	"golang.org/x/term"
 
 	"github.com/narasaka/universal-clipboard/internal/clipboard"
 	"github.com/narasaka/universal-clipboard/internal/config"
-	"github.com/narasaka/universal-clipboard/iphone"
+	"github.com/narasaka/universal-clipboard/internal/iphone"
 )
 
-func runSetup(args []string) error {
-	fs := flag.NewFlagSet("setup", flag.ExitOnError)
-	phone := fs.Bool("iphone", false, "also set up iPhone sync (wait for an unlocked iPhone via USB)")
-	wifi := fs.Bool("wifi", false, "allow Wi-Fi as well as USB with --iphone")
-	reuse := fs.Bool("reuse", false, "update --iphone using the saved pairing without connecting a phone")
-	relay := fs.String("relay", "", "set up only the relay at host:port (e.g. :8377)")
-	if err := fs.Parse(args); err != nil {
-		return err
+func setupFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.BoolFlag{Name: "iphone", Usage: "also set up iPhone sync (requires an unlocked iPhone via USB)"},
+		&cli.BoolFlag{Name: "wifi", Usage: "allow Wi-Fi as well as USB with --iphone"},
+		&cli.BoolFlag{Name: "reuse", Usage: "update --iphone using the saved pairing without connecting a phone"},
+		&cli.StringFlag{Name: "relay", Usage: "set up only the relay at host:port (e.g. :8377)"},
 	}
-	if fs.NArg() != 0 || (!*phone && (*wifi || *reuse)) || (*phone && *relay != "") {
+}
+
+func runSetup(ctx context.Context, c *cli.Command) error {
+	phone, wifi, reuse, relay := c.Bool("iphone"), c.Bool("wifi"), c.Bool("reuse"), c.String("relay")
+	if c.NArg() != 0 || (!phone && (wifi || reuse)) || (phone && relay != "") {
 		return fmt.Errorf("usage: uclip setup [--iphone [--wifi] [--reuse] | --relay host:port]")
 	}
 	bin, err := os.Executable()
@@ -38,8 +41,8 @@ func runSetup(args []string) error {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return fmt.Errorf("setup requires systemd user services: %w", err)
 	}
-	if *relay != "" {
-		if _, err := net.ResolveTCPAddr("tcp", *relay); err != nil {
+	if relay != "" {
+		if _, err := net.ResolveTCPAddr("tcp", relay); err != nil {
 			return fmt.Errorf("relay address: %w", err)
 		}
 		if err := installUnits(map[string]string{
@@ -48,7 +51,7 @@ Description=UClip encrypted clipboard relay
 After=network-online.target
 
 [Service]
-ExecStart=:` + unitArg(bin) + " relay --listen " + unitArg(*relay) + `
+ExecStart=:` + unitArg(bin) + " relay --listen " + unitArg(relay) + `
 Restart=always
 RestartSec=2
 
@@ -58,7 +61,7 @@ WantedBy=default.target
 		}); err != nil {
 			return err
 		}
-		setupComplete("Relay configured on "+*relay+".", "Status  systemctl --user status uclip-relay")
+		setupComplete("Relay configured on "+relay+".", "Status  systemctl --user status uclip-relay")
 		return nil
 	}
 	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") == "" {
@@ -89,11 +92,11 @@ RestartSec=2
 WantedBy=default.target
 `,
 	}
-	if *phone {
+	if phone {
 		if !cfg.IPhoneEnabled {
 			return fmt.Errorf("set iphone_enabled to true in %s to use the iPhone helper", config.DefaultPath())
 		}
-		unit, err := setupIPhone(*wifi, *reuse)
+		unit, err := setupIPhone(ctx, bin, wifi, reuse)
 		if err != nil {
 			return err
 		}
@@ -102,14 +105,14 @@ WantedBy=default.target
 	if err := installUnits(units); err != nil {
 		return err
 	}
-	if !*phone {
+	if !phone {
 		setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
 		return nil
 	}
 	message := "Keep your iPhone connected by USB to sync."
-	if *wifi {
+	if wifi {
 		message = "Keep both devices on the same network for Wi-Fi sync."
-		if !*reuse {
+		if !reuse {
 			message = "You can unplug your iPhone now. Keep both devices on the same network."
 		}
 	}
@@ -173,64 +176,45 @@ func installUnits(units map[string]string) error {
 	return runCommand("systemctl", append([]string{"--user", "restart"}, names...)...)
 }
 
-func setupIPhone(wifi, reuse bool) (string, error) {
+func pairingPath() string {
+	return filepath.Join(filepath.Dir(config.DefaultPath()), "iphone.udid")
+}
+
+func savedPhone() (string, error) {
+	data, err := os.ReadFile(pairingPath())
+	id := strings.TrimSpace(string(data))
+	if err != nil || !filepath.IsLocal(id) || strings.Contains(id, "/") || id == "." {
+		return "", errors.New("no saved pairing: connect an unlocked iPhone via USB and omit --reuse")
+	}
+	return id, nil
+}
+
+func setupIPhone(ctx context.Context, bin string, wifi, reuse bool) (string, error) {
 	if reuse {
-		device, err := os.ReadFile(filepath.Join(filepath.Dir(config.DefaultPath()), "iphone.udid"))
-		if err != nil || len(strings.TrimSpace(string(device))) == 0 {
-			return "", fmt.Errorf("no saved pairing: connect an unlocked iPhone via USB and omit --reuse")
-		}
-	}
-	if _, err := exec.LookPath("uv"); err != nil {
-		return "", fmt.Errorf("install uv for the iPhone helper: %w", err)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(home, ".local", "share", "uclip", "iphone")
-	// Keep the installed helper intact if dependency setup or pairing fails.
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", err
-	}
-	stage, err := os.MkdirTemp(dir, "setup-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(stage)
-	requirements := filepath.Join(stage, "requirements.txt")
-	script := filepath.Join(stage, "bridge.py")
-	bridge := filepath.Join(dir, "bridge.py")
-	venv := filepath.Join(dir, "venv")
-	python := filepath.Join(venv, "bin", "python")
-	if err := os.WriteFile(requirements, iphone.Requirements, 0600); err != nil {
-		return "", err
-	}
-	fmt.Println("Preparing the iPhone helper...")
-	if _, err := os.Stat(python); os.IsNotExist(err) {
-		if err := runCommand("uv", "venv", "--quiet", "--python", "3.13", venv); err != nil {
+		if _, err := savedPhone(); err != nil {
 			return "", err
 		}
-	}
-	if err := runCommand("uv", "pip", "install", "--quiet", "--python", python, "-r", requirements); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(script, iphone.Bridge, 0600); err != nil {
-		return "", err
-	}
-	args := []string{script, "--pair"}
-	start := unitArg(python) + " " + unitArg(bridge)
-	if wifi {
-		args = append(args, "--wifi")
-		start += " --wifi"
-	}
-	if !reuse {
+	} else {
 		fmt.Println("Only pair with a computer you trust.")
-		if err := runPairing(python, args...); err != nil {
+		id, err := iphone.Pair(ctx, "", wifi)
+		if errors.Is(err, iphone.ErrDeveloperMode) && term.IsTerminal(int(os.Stdin.Fd())) {
+			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprint(os.Stderr, "Press Enter when the same iPhone is unlocked and reconnected by USB. ")
+			if _, readErr := bufio.NewReader(os.Stdin).ReadString('\n'); readErr == nil {
+				id, err = iphone.Pair(ctx, id, wifi)
+			}
+		}
+		if err != nil {
 			return "", err
 		}
+		if err := installFile(pairingPath(), []byte(id+"\n")); err != nil {
+			return "", err
+		}
+		fmt.Println("Paired iPhone.")
 	}
-	if err := os.Rename(script, bridge); err != nil {
-		return "", err
+	start := unitArg(bin) + " iphone"
+	if wifi {
+		start += " --wifi"
 	}
 	return `[Unit]
 Description=UClip native iPhone text sync
@@ -250,27 +234,41 @@ WantedBy=default.target
 `, nil
 }
 
-// Handle Ctrl+C here so setup can clean up its staging directory.
-func runPairing(python string, args ...string) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	cmd := exec.CommandContext(ctx, python, args...)
-	// Ctrl+C reaches the whole foreground process group. Give Python time to
-	// clear the spinner without interrupting its cleanup a second time.
-	cmd.Cancel = nil
-	cmd.WaitDelay = 2 * time.Second
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		return errors.New("iPhone pairing canceled")
+func addPlatformCommands(cmd *cli.Command) {
+	cmd.Commands = append(cmd.Commands, &cli.Command{
+		Name: "iphone", Usage: "Run the paired iPhone bridge in the foreground",
+		Flags:  []cli.Flag{&cli.BoolFlag{Name: "wifi", Usage: "also discover the paired phone over Wi-Fi"}},
+		Action: runIPhone,
+		Commands: []*cli.Command{{
+			Name: "disable-wifi", Usage: "Turn off wireless access on the paired iPhone via USB",
+			Action: func(ctx context.Context, c *cli.Command) error {
+				if c.NArg() != 0 {
+					return errors.New("usage: uclip iphone disable-wifi")
+				}
+				id, err := savedPhone()
+				if err != nil {
+					return err
+				}
+				return iphone.DisableWifi(ctx, id)
+			},
+		}},
+	})
+}
+
+func runIPhone(ctx context.Context, c *cli.Command) error {
+	if c.NArg() != 0 {
+		return errors.New("usage: uclip iphone [--wifi]")
 	}
-	// The helper already printed the actionable error.
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		return errors.New("iPhone pairing failed")
-	}
+	id, err := savedPhone()
 	if err != nil {
-		return fmt.Errorf("start iPhone pairing: %w", err)
+		return err
 	}
-	return nil
+	cfg, err := config.Load(config.DefaultPath())
+	if err != nil {
+		return err
+	}
+	if !cfg.IPhoneEnabled {
+		return errors.New("iPhone sync is disabled in config.json")
+	}
+	return iphone.Run(ctx, id, c.Bool("wifi"), cfg.Port, cfg.MaxPayloadBytes())
 }

@@ -20,7 +20,7 @@ test:
 	go test -v -race ./...
 
 test-iphone:
-	uv run --no-project --python 3.13 --with-requirements iphone/requirements.txt python -m unittest iphone.test_bridge
+	go test -race ./internal/iphone
 
 install:
 	GOBIN="$(BINDIR)" go install $(BUILD_FLAGS) ./cmd/uclip
