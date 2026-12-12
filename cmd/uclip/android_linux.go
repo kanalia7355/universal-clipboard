@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 
@@ -41,6 +41,24 @@ func saveAndroidPairing(p android.Pairing) error {
 	return installFile(androidPairingPath(), append(b, '\n'))
 }
 
+func androidPairingHint() string {
+	p, err := loadAndroidPairing()
+	if err != nil || android.HasDirectKey() {
+		return ""
+	}
+	cmd := "uclip setup --android"
+	if p.Address != "" {
+		cmd += " --wifi"
+	}
+	return "Android sync needs the adb server used for pairing. For direct sync, stop UClip and the adb server, connect by USB and run " + cmd + " to approve UClip."
+}
+
+func warnSharedPairing() {
+	if hint := androidPairingHint(); hint != "" {
+		fmt.Fprintln(os.Stderr, hint)
+	}
+}
+
 var runAndroidBridge = android.Run
 
 // startAndroid runs Android sync inside the daemon when a phone is paired,
@@ -57,9 +75,8 @@ func startAndroid(ctx context.Context, cfg *config.Config, logger *log.Logger, w
 		logger.Printf("android: sync off: read %s: %v", androidPairingPath(), err)
 		return
 	}
-	if _, err := exec.LookPath(android.ADBPath()); err != nil {
-		logger.Printf("android: sync off: install adb (android-tools): %v", err)
-		return
+	if hint := androidPairingHint(); hint != "" {
+		logger.Print(hint)
 	}
 	startBridge(ctx, wg, logger, "android", func() error {
 		return runAndroidBridge(ctx, pairing, cfg.Port, cfg.MaxPayloadBytes())

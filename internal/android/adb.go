@@ -4,103 +4,114 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
 type device struct {
-	transport string // what adb -s takes: USB serial, ip:port or mDNS name
-	state     string // device, unauthorized, offline, ...
+	transport string
+	state     string
+	usb       *usbInterface
+	shared    *sharedServer
 }
 
 func (d device) network() bool {
-	return strings.Contains(d.transport, ":") || strings.Contains(d.transport, "._adb-tls-connect.")
+	return d.usb == nil && (strings.Contains(d.transport, ":") || strings.Contains(d.transport, "._adb-tls-connect."))
 }
 
-// ADBPath is the adb the bridge runs. Setup records an absolute path in
-// UCLIP_ADB so the service finds adb even when it is not on PATH.
-func ADBPath() string {
-	if p := os.Getenv("UCLIP_ADB"); p != "" {
-		return p
+// A connection is either an exclusive link to the paired phone or a
+// selector on an existing adb server. Only fixed UClip operations use it.
+type connection interface {
+	open(context.Context, string) (io.ReadWriteCloser, error)
+	Close() error
+}
+
+func devices(ctx context.Context) ([]device, *sharedServer, error) {
+	s, err := serverEndpoint()
+	if err != nil {
+		return nil, nil, err
 	}
-	return "adb"
-}
-
-// In the service, use an explicit loopback host so adb clients cannot
-// auto-start the shared server inside uclip.service. Leave custom endpoints
-// and foreground adb clients under the user's control.
-func managedServer() bool {
-	return os.Getenv("INVOCATION_ID") != "" && os.Getenv("UCLIP_ADB") != "" &&
-		os.Getenv("ADB_SERVER_SOCKET") == "" && os.Getenv("ANDROID_ADB_SERVER_ADDRESS") == ""
-}
-
-func adbCommand(ctx context.Context, args ...string) *exec.Cmd {
-	if managedServer() {
-		host := []string{"-H", "127.0.0.1"}
-		if port := os.Getenv("ANDROID_ADB_SERVER_PORT"); port != "" {
-			host = append(host, "-P", port)
-		}
-		args = append(host, args...)
-	}
-	return exec.CommandContext(ctx, ADBPath(), args...)
-}
-
-func adb(ctx context.Context, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := adbCommand(ctx, args...).Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-			return out, fmt.Errorf("adb %s: %s", args[0], strings.TrimSpace(string(exit.Stderr)))
-		}
-		return out, fmt.Errorf("adb %s: %w", args[0], err)
+	list, err := s.devices(ctx)
+	if err == nil {
+		return list, &s, nil
 	}
-	return out, nil
+	if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("query adb server: %w", err)
+	}
+	return usbDevices("/sys/bus/usb/devices"), nil, nil
 }
 
-func devices(ctx context.Context) (list []device, restarted bool, err error) {
-	out, err := adb(ctx, "devices")
-	if err != nil && managedServer() && ctx.Err() == nil {
-		// The server may disappear between polls. Start it in its own
-		// scope only when needed so it survives UClip restarts.
-		startCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+func (d device) connect(ctx context.Context, pair bool) (connection, error) {
+	if d.shared != nil {
+		return sharedPhone{*d.shared, d.transport}, nil
+	}
+	if !pair {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		if err := exec.CommandContext(startCtx, "systemd-run", "--user", "--scope", "--quiet", "--collect", "--", ADBPath(), "start-server").Run(); err != nil {
-			return nil, false, fmt.Errorf("start shared adb server: %w", err)
-		}
-		restarted = true
-		out, err = adb(ctx, "devices")
+	}
+	var raw io.ReadWriteCloser
+	var err error
+	if d.usb != nil {
+		raw, err = d.usb.open()
+	} else {
+		raw, err = (&net.Dialer{}).DialContext(ctx, "tcp", d.transport)
 	}
 	if err != nil {
-		return nil, restarted, err
+		return nil, err
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 3 && fields[1] == "no" && fields[2] == "permissions" {
-			list = append(list, device{fields[0], "no permissions"})
-		} else if len(fields) == 2 && fields[0] != "List" {
-			list = append(list, device{fields[0], fields[1]})
-		}
+	c := newDirect(raw)
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	if err := c.handshake(pair && d.usb != nil); err != nil {
+		c.Close()
+		return nil, fmt.Errorf("connect to phone: %w", err)
 	}
-	return list, restarted, nil
+	return c, nil
 }
 
-func shell(ctx context.Context, transport, command string) (string, error) {
-	out, err := adb(ctx, "-s", transport, "shell", command)
-	return strings.TrimSpace(strings.ReplaceAll(string(out), "\r", "")), err
+func query(ctx context.Context, c connection, service string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	stream, err := c.open(ctx, service)
+	if err != nil {
+		return "", err
+	}
+	defer stream.Close()
+	stop := context.AfterFunc(ctx, func() { stream.Close() })
+	defer stop()
+	out, err := io.ReadAll(io.LimitReader(stream, 8193))
+	if len(out) > 8192 {
+		return "", errors.New("phone response too large")
+	}
+	return strings.TrimSpace(string(out)), err
 }
 
-// xiaomiClipboardOp is HyperOS's own "read clipboard" app-op. Without it,
-// the shell user only sees clips it wrote itself.
+func shell(ctx context.Context, c connection, command string) (string, error) {
+	// exec: is raw and has no separate exit status. Require a success marker.
+	out, err := query(ctx, c, "exec:"+command+" && echo UCLIP_OK")
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasSuffix(out, "UCLIP_OK") {
+		return "", errors.New("Android operation failed")
+	}
+	return strings.TrimSpace(strings.TrimSuffix(out, "UCLIP_OK")), nil
+}
+
+// HyperOS and MIUI require an extra clipboard permission for adb.
 const xiaomiClipboardOp = "10053"
 
-func xiaomi(ctx context.Context, transport string) bool {
+func xiaomi(ctx context.Context, c connection) bool {
 	for _, prop := range []string{"ro.mi.os.version.name", "ro.miui.ui.version.name"} {
-		if v, err := shell(ctx, transport, "getprop "+prop); err == nil && v != "" {
+		if v, err := shell(ctx, c, "getprop "+prop); err == nil && v != "" {
 			return true
 		}
 	}
@@ -109,16 +120,20 @@ func xiaomi(ctx context.Context, transport string) bool {
 
 var inetAddr = regexp.MustCompile(`inet (\d+\.\d+\.\d+\.\d+)/`)
 
-// enableWifi switches adbd to also listen on TCP 5555. The phone keeps
-// this until it restarts; after a restart, plug in USB and rerun setup.
-func enableWifi(ctx context.Context, transport string) (string, error) {
-	out, _ := shell(ctx, transport, "ip -f inet addr show wlan0")
+func enableWifi(ctx context.Context, c connection) (string, error) {
+	out, _ := shell(ctx, c, "ip -f inet addr show wlan0")
 	m := inetAddr.FindStringSubmatch(out)
 	if m == nil {
 		return "", errors.New("connect the phone to Wi-Fi and rerun setup")
 	}
-	if _, err := adb(ctx, "-s", transport, "tcpip", "5555"); err != nil {
-		return "", err
+	result, err := query(ctx, c, "tcpip:5555")
+	// adbd restarts immediately and the USB endpoint can disappear
+	// before the stream closes. Only a complete confirmation counts.
+	if result != "restarting in TCP mode port: 5555" {
+		if err != nil {
+			return "", err
+		}
+		return "", errors.New("phone declined adb Wi-Fi mode")
 	}
 	return m[1] + ":5555", nil
 }

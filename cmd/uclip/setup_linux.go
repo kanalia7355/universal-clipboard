@@ -25,7 +25,7 @@ import (
 func setupFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{Name: "iphone", Usage: "also set up iPhone sync (requires an unlocked iPhone via USB)"},
-		&cli.BoolFlag{Name: "android", Usage: "also set up Android sync over adb (requires a phone with USB debugging via USB)"},
+		&cli.BoolFlag{Name: "android", Usage: "also set up Android sync (connect by USB with USB debugging enabled)"},
 		&cli.BoolFlag{Name: "wifi", Usage: "allow Wi-Fi as well as USB with --iphone or --android"},
 		&cli.BoolFlag{Name: "reuse", Usage: "update --iphone or --android using the saved pairing without connecting a phone"},
 		&cli.StringFlag{Name: "relay", Usage: "set up only the relay at host:port (e.g. :8377)"},
@@ -70,7 +70,7 @@ WantedBy=default.target
 	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") == "" {
 		return fmt.Errorf("run uclip setup in your Wayland or X11 session")
 	}
-	backend, err := clipboard.New(clipboard.Options{})
+	backend, err := openClipboard(clipboard.Options{})
 	if err != nil {
 		return err
 	}
@@ -98,9 +98,9 @@ WantedBy=default.target
 			return err
 		}
 	}
-	env := unitEnv("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME")
-	if adbBin, ok := pairedAdb(); ok {
-		env += "Environment=" + unitArg("UCLIP_ADB="+adbBin) + "\n" + unitEnv("ANDROID_SDK_HOME", "ANDROID_USER_HOME", "ADB_VENDOR_KEYS", "ANDROID_ADB_SERVER_PORT")
+	env := unitEnv("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "TS_SOCKET")
+	if _, err := loadAndroidPairing(); err == nil {
+		env += unitEnv("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT")
 	}
 	unit := `[Unit]
 Description=UClip desktop clipboard sync
@@ -119,6 +119,7 @@ WantedBy=default.target
 	if err := installUnit("uclip", unit, useIPhone); err != nil {
 		return err
 	}
+	warnSharedPairing()
 	if !hasPhone {
 		setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
 		return nil
@@ -502,9 +503,6 @@ func legacyIPhoneWifi(unit string) (wifi, managed bool) {
 // setupAndroid pairs the phone unless reusing a saved pairing. The daemon
 // runs Android sync from then on.
 func setupAndroid(ctx context.Context, wifi, reuse bool) error {
-	if _, err := exec.LookPath(android.ADBPath()); err != nil {
-		return fmt.Errorf("install adb for Android sync (sudo pacman -S android-tools): %w", err)
-	}
 	if reuse {
 		p, err := loadAndroidPairing()
 		if err != nil {
@@ -521,17 +519,4 @@ func setupAndroid(ctx context.Context, wifi, reuse bool) error {
 		return err
 	}
 	return saveAndroidPairing(pairing)
-}
-
-// pairedAdb returns the absolute adb path when an Android phone is paired.
-func pairedAdb() (string, bool) {
-	if _, err := loadAndroidPairing(); err != nil {
-		return "", false
-	}
-	bin, err := exec.LookPath(android.ADBPath())
-	if err != nil {
-		return "", false
-	}
-	bin, err = filepath.Abs(bin)
-	return bin, err == nil
 }

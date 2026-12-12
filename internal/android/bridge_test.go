@@ -10,7 +10,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/narasaka/universal-clipboard/internal/phone"
 )
 
 // fakeDaemon serves the two endpoints the bridge uses.
@@ -122,11 +125,10 @@ func TestSyncNeedsDaemonStream(t *testing.T) {
 func TestHelperStartup(t *testing.T) {
 	for line, want := range map[string]string{"READY": "", "ERR NoSuchMethodException": "unavailable", "ERR SecurityException": "denied", "CLIP private": "failed"} {
 		lines := make(chan string, 3)
-		lines <- "paired"
 		lines <- "framework diagnostics"
 		lines <- line
 		close(lines)
-		err := awaitHelper(t.Context(), lines, "paired")
+		err := awaitHelper(t.Context(), lines)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private")) {
 			t.Errorf("%s: %v", line, err)
 		}
@@ -163,4 +165,68 @@ func TestOversizeCopyDoesNotDropStream(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+type slowLink struct {
+	ctx   context.Context
+	delay time.Duration
+	data  strings.Builder
+}
+
+func (w *slowLink) Write(b []byte) (int, error) {
+	select {
+	case <-w.ctx.Done():
+		return 0, w.ctx.Err()
+	case <-time.After(w.delay):
+		return w.data.Write(b)
+	}
+}
+
+func TestWriteDeadlineTracksProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		w := &slowLink{ctx: ctx, delay: 300 * time.Millisecond}
+		line := "SET " + base64.StdEncoding.EncodeToString(make([]byte, maxTextBytes))
+		start := time.Now()
+		if err := writeLine(w, line, cancel); err != nil || w.data.String() != line+"\n" || time.Since(start) <= 15*time.Second {
+			t.Fatalf("slow transfer after %s: %v", time.Since(start), err)
+		}
+		w.delay = time.Minute
+		start = time.Now()
+		if err := writeLine(w, "PING", cancel); err == nil || time.Since(start) != 15*time.Second {
+			t.Fatalf("stalled transfer after %s: %v", time.Since(start), err)
+		}
+	})
+}
+
+func TestHeartbeatExcludesSlowWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lines, copies := make(chan string), make(chan string)
+		done := make(chan error, 1)
+		pings := make(chan struct{}, 2)
+		send := func(line string) error {
+			if line == "PING" {
+				pings <- struct{}{}
+			} else {
+				time.Sleep(25 * time.Second)
+			}
+			return nil
+		}
+		go func() { done <- exchange(t.Context(), phone.Client{}, send, lines, copies, 1024) }()
+		<-pings
+		copies <- "large copy"
+		// The second tick expires during SET. Give it a chance to run before
+		// delivering the phone's reply, as if select picked that tick first.
+		time.Sleep(26 * time.Second)
+		select {
+		case lines <- "PONG":
+		case err := <-done:
+			t.Fatalf("slow write dropped session: %v", err)
+		}
+		<-pings
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "phone stopped responding") {
+			t.Fatalf("missing heartbeat should disconnect, got %v", err)
+		}
+	})
 }

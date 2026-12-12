@@ -105,6 +105,8 @@ func usePhoneBridges(c *cli.Command) bool {
 	return c.String("config") == config.DefaultPath() && c.String("listen") == "" && c.Int("port") == 0
 }
 
+var openClipboard = clipboard.New
+
 func runDaemon(ctx context.Context, c *cli.Command) error {
 	cfg, err := config.Load(c.String("config"))
 	if err != nil {
@@ -145,7 +147,8 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 		return fmt.Errorf("init crypto: %w", err)
 	}
 
-	backend, err := clipboard.New(clipboard.Options{
+	backend, err := openClipboard(clipboard.Options{
+		ServeCopy:       usePhoneBridges(c),
 		MaxBytes:        cfg.MaxPayloadBytes(),
 		SyncImages:      cfg.SyncImages,
 		SyncFiles:       cfg.SyncFiles,
@@ -348,7 +351,7 @@ func runStatus(_ context.Context, c *cli.Command) error {
 func runPeers(ctx context.Context, _ *cli.Command) error {
 	disc := tailscale.NewDiscoverer()
 	if !disc.Available() {
-		return fmt.Errorf("tailscale CLI not found")
+		return fmt.Errorf("Tailscale unavailable")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -385,26 +388,7 @@ func runCopy(ctx context.Context, c *cli.Command) error {
 			return err
 		}
 	}
-	cfg, err := config.Load(config.DefaultPath())
-	if err != nil {
-		return err
-	}
-	backend, err := clipboard.New(clipboard.Options{
-		MaxBytes:   cfg.MaxPayloadBytes(),
-		SyncImages: true,
-		SyncFiles:  true,
-		CacheDir:   config.CacheDir(),
-	})
-	if err != nil {
-		return err
-	}
-	// Leave the Wayland selection owner alive after this one-shot command exits.
-	item := &protocol.ClipboardItem{
-		Kind:     protocol.KindText,
-		MIMEType: "text/plain;charset=utf-8",
-		Data:     data,
-	}
-	return backend.Write(ctx, item)
+	return clipboard.CopyText(ctx, data)
 }
 
 func runPaste(ctx context.Context, _ *cli.Command) error {
@@ -412,7 +396,7 @@ func runPaste(ctx context.Context, _ *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	backend, err := clipboard.New(clipboard.Options{
+	backend, err := openClipboard(clipboard.Options{
 		MaxBytes:        cfg.MaxPayloadBytes(),
 		SyncImages:      true,
 		SyncFiles:       true,
@@ -453,7 +437,7 @@ func runDoctor(ctx context.Context, _ *cli.Command) error {
 		fmt.Printf("[OK]   Config: %s (mode=%s, port=%d)\n", config.DefaultPath(), cfg.Mode, cfg.Port)
 	}
 
-	backend, err := clipboard.New(clipboard.Options{
+	backend, err := openClipboard(clipboard.Options{
 		MaxBytes:        protocol.DefaultMaxPayloadBytes,
 		SyncImages:      true,
 		SyncFiles:       true,
@@ -468,12 +452,13 @@ func runDoctor(ctx context.Context, _ *cli.Command) error {
 	}
 
 	if runtime.GOOS == "linux" {
+		warnSharedPairing()
 		fmt.Println("[INFO] For iPhone or Android sync, check journalctl --user -u uclip -u uclip-iphone -n 20.")
 	}
 
 	disc := tailscale.NewDiscoverer()
 	if !disc.Available() {
-		fmt.Println("[INFO] Tailscale CLI not found. Desktop peers can use relay mode.")
+		fmt.Println("[INFO] Tailscale unavailable. Desktop peers can use relay mode.")
 	} else {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()

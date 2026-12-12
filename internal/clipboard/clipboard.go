@@ -17,6 +17,7 @@ import (
 
 // Options configures platform clipboard backends.
 type Options struct {
+	ServeCopy       bool // Own the Linux selection for one-shot copy commands.
 	MaxBytes        int
 	SyncImages      bool
 	SyncFiles       bool

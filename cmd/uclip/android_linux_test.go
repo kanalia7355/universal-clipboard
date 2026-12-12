@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,10 +15,7 @@ import (
 )
 
 func TestStartAndroidRetriesBridge(t *testing.T) {
-	home := setupHome(t)
-	if err := os.WriteFile(filepath.Join(home, "bin", "adb"), []byte("#!/bin/sh\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	setupHome(t)
 	want := android.Pairing{Serial: "R5CT0000000", Address: "192.0.2.7:5555"}
 	if err := saveAndroidPairing(want); err != nil {
 		t.Fatal(err)
@@ -55,10 +51,7 @@ func TestStartAndroidRetriesBridge(t *testing.T) {
 }
 
 func TestStartAndroidWithoutPairingOrSetting(t *testing.T) {
-	home := setupHome(t)
-	if err := os.WriteFile(filepath.Join(home, "bin", "adb"), []byte("#!/bin/sh\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	setupHome(t)
 	called := false
 	oldRun := runAndroidBridge
 	runAndroidBridge = func(context.Context, android.Pairing, int, int) error { called = true; return nil }
@@ -78,5 +71,27 @@ func TestStartAndroidWithoutPairingOrSetting(t *testing.T) {
 	wg.Wait()
 	if called {
 		t.Fatal("bridge started with android_enabled false")
+	}
+}
+
+func TestAndroidPairingHint(t *testing.T) {
+	setupHome(t)
+	if hint := androidPairingHint(); hint != "" {
+		t.Fatal(hint)
+	}
+	for _, address := range []string{"", "192.0.2.8:5555"} {
+		if err := saveAndroidPairing(android.Pairing{Serial: "paired", Address: address}); err != nil {
+			t.Fatal(err)
+		}
+		hint := androidPairingHint()
+		if !strings.Contains(hint, "adb server") || !strings.Contains(hint, "setup --android") || strings.Contains(hint, "--wifi") != (address != "") {
+			t.Errorf("hint %q", hint)
+		}
+	}
+	if err := installFile(filepath.Join(filepath.Dir(androidPairingPath()), "android.key"), []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if hint := androidPairingHint(); hint != "" {
+		t.Fatal(hint)
 	}
 }

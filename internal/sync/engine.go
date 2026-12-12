@@ -283,7 +283,7 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 		return false, err
 	}
 
-	// Refresh applied timestamp after write completes so Wayland watch events right after wl-copy are suppressed.
+	// Suppress clipboard notifications that arrive just after our write completes.
 	e.mu.Lock()
 	e.lastAppliedAt = time.Now()
 	e.mu.Unlock()

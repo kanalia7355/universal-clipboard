@@ -9,17 +9,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/narasaka/universal-clipboard/internal/clipboard"
 	"github.com/narasaka/universal-clipboard/internal/config"
 )
 
+type testClipboard struct{ clipboard.Backend }
+
+func (testClipboard) Close() error { return nil }
+
 func setupHome(t *testing.T) string {
 	t.Helper()
+	old := openClipboard
+	openClipboard = func(clipboard.Options) (clipboard.Backend, error) { return testClipboard{}, nil }
+	t.Cleanup(func() { openClipboard = old })
 	home := filepath.Join(t.TempDir(), "home space")
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("PATH", bin)
 	t.Setenv("WAYLAND_DISPLAY", "wayland-1")
@@ -323,9 +332,6 @@ func TestFailedSetupKeepsLegacyUnit(t *testing.T) {
 func TestSetupAndroidReuse(t *testing.T) {
 	t.Setenv("ANDROID_ADB_SERVER_PORT", "15041")
 	home := setupHome(t)
-	if err := os.WriteFile(filepath.Join(home, "bin", "adb"), []byte("#!/bin/sh\necho \"adb $@\" >> \"$HOME/calls\"\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
 	if err := runCLI("setup", "--android", "--reuse"); err == nil || !strings.Contains(err.Error(), "no saved pairing") {
 		t.Fatalf("want missing pairing error, got %v", err)
 	}
@@ -342,8 +348,8 @@ func TestSetupAndroidReuse(t *testing.T) {
 		t.Fatalf("Android sync should run inside the daemon, not its own unit: %v", err)
 	}
 	unit, err := os.ReadFile(filepath.Join(home, "config/systemd/user/uclip.service"))
-	if err != nil || !strings.Contains(string(unit), unitArg("UCLIP_ADB="+filepath.Join(home, "bin", "adb"))) {
-		t.Fatalf("daemon unit lacks adb path: %s (%v)", unit, err)
+	if err != nil || strings.Contains(string(unit), "UCLIP_ADB=") {
+		t.Fatalf("unexpected adb executable in unit: %s (%v)", unit, err)
 	}
 	if !strings.Contains(string(unit), unitArg("ANDROID_ADB_SERVER_PORT=15041")) {
 		t.Fatal("custom adb port lost")
