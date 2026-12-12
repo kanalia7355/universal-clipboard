@@ -91,6 +91,14 @@ func TestPhoneControlsRejectForegroundDaemon(t *testing.T) {
 	if got, err := config.Load(config.DefaultPath()); err != nil || !got.IPhoneEnabled {
 		t.Fatalf("pause was persisted: %v", err)
 	}
+	for _, args := range [][]string{{"setup"}, {"setup", "--iphone", "--reuse"}} {
+		if err := runCLI(args...); err == nil || !strings.Contains(err.Error(), "foreground") {
+			t.Errorf("setup without legacy unit %v: %v", args, err)
+		}
+	}
+	if settings, err := loadIPhoneSettings(); err != nil || !settings.WiFi {
+		t.Fatalf("foreground setup changed Wi-Fi: %+v (%v)", settings, err)
+	}
 	// A partial config generates a fresh device ID on each load.
 	partial := fmt.Sprintf(`{"port":%d,"iphone_enabled":true}`, cfg.Port)
 	if err := installFile(config.DefaultPath(), []byte(partial)); err != nil {

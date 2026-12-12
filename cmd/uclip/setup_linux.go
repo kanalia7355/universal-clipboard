@@ -75,10 +75,13 @@ WantedBy=default.target
 	if err != nil {
 		return err
 	}
-	if hasLegacyIPhoneUnit() {
-		if err := checkForeground(ctx, cfg.Port); err != nil {
+	if phone && reuse {
+		if _, err := savedPhone(); err != nil {
 			return err
 		}
+	}
+	if err := checkForeground(ctx, cfg.Port); err != nil {
+		return err
 	}
 
 	unit := `[Unit]
@@ -214,11 +217,7 @@ func savedPhone() (string, error) {
 // setupIPhone pairs the iPhone unless reusing a saved pairing. The daemon
 // runs iPhone sync from then on, with the Wi-Fi choice saved here.
 func setupIPhone(ctx context.Context, wifi, reuse bool) error {
-	if reuse {
-		if _, err := savedPhone(); err != nil {
-			return err
-		}
-	} else {
+	if !reuse {
 		fmt.Println("Only pair with a computer you trust.")
 		id, err := iphone.Pair(ctx, "", wifi)
 		if errors.Is(err, iphone.ErrDeveloperMode) && term.IsTerminal(int(os.Stdin.Fd())) {
