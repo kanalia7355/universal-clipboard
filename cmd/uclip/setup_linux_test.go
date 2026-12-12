@@ -336,3 +336,32 @@ func TestIPhoneControlsRequireSetup(t *testing.T) {
 		t.Fatal("unpaired start changed service state")
 	}
 }
+
+func TestMigrateWhilePaused(t *testing.T) {
+	home := setupHome(t)
+	path := filepath.Join(home, "config/uclip/config.json")
+	if err := installFile(path, []byte(`{"iphone_enabled":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(legacyIPhoneUnit()), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "missing"), legacyIPhoneUnit()); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("setup", "--iphone", "--reuse", "--wifi"); err != nil {
+		t.Fatal(err)
+	}
+	if hasLegacyIPhoneUnit() {
+		t.Fatal("dangling unit blocks migration")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != `{"iphone_enabled":false}` {
+		t.Fatalf("lost pause: %s (%v)", got, err)
+	}
+	if err := runCLI("start", "--iphone"); err != nil {
+		t.Fatal(err)
+	}
+}

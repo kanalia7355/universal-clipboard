@@ -91,9 +91,6 @@ TimeoutStopSec=8
 WantedBy=default.target
 `
 	if phone {
-		if !cfg.IPhoneEnabled {
-			return errors.New("iPhone sync is paused. Run uclip start --iphone before setup, or set iphone_enabled to true in config.json for a new pairing")
-		}
 		if err := setupIPhone(ctx, wifi, reuse); err != nil {
 			return err
 		}
@@ -103,6 +100,10 @@ WantedBy=default.target
 	}
 	if !phone {
 		setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
+		return nil
+	}
+	if !cfg.IPhoneEnabled {
+		setupComplete("iPhone sync is still paused.", "Resume  uclip start --iphone")
 		return nil
 	}
 	message := "Keep your iPhone connected by USB to sync."
@@ -366,6 +367,13 @@ func removeIPhoneUnit(explicit bool) error {
 	unit := legacyIPhoneUnit()
 	data, err := os.ReadFile(unit)
 	if os.IsNotExist(err) {
+		if explicit && hasLegacyIPhoneUnit() {
+			// A dangling symlink must not block an explicit migration.
+			if err := os.Remove(unit); err != nil {
+				return err
+			}
+			return runCommand("systemctl", "--user", "daemon-reload")
+		}
 		return nil
 	}
 	if err != nil {

@@ -43,6 +43,9 @@ func phoneFlags(iphoneUsage string) []cli.Flag {
 func runService(_ context.Context, c *cli.Command) error {
 	action := c.Name
 	if c.NArg() != 0 {
+		if runtime.GOOS != "linux" {
+			return fmt.Errorf("usage: uclip %s", action)
+		}
 		return fmt.Errorf("usage: uclip %s [--iphone]", action)
 	}
 	if c.Bool("iphone") {
