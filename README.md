@@ -61,6 +61,7 @@ Stopping the service leaves the computer trusted. To turn off wireless access on
 
 ### Troubleshooting
 
+- **Command not found after installing with Go.** If you use mise shims, run `mise reshim` and retry `uclip setup --iphone --wifi`.
 - **Waiting for the paired iPhone.** Unlock the phone and try USB. Reconnect the cable if you installed `usbmuxd` while connected. For Wi-Fi, check that the network allows Bonjour and connections between devices.
 - **A copy was missed.** Try fresh plain text. The helper skips images, files, some rich items, and anything copied while disconnected. Reconnecting leaves both existing clipboards alone.
 - **The pasteboard service is missing.** The helper tries to mount a Developer Disk Image and may need Internet access. An older mounted image may require updating.
