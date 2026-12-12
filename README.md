@@ -25,7 +25,7 @@ go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
 uclip setup --iphone --wifi
 ```
 
-Run `uclip version` to check the installed release. To install a specific release, replace `@latest` with its tag, for example `@v0.3.0`.
+Run `uclip version` to check the installed release. To install a specific release, replace `@latest` with its tag, for example `@v0.3.1`.
 
 Go's binary directory must be on your `PATH`. It defaults to `~/go/bin` unless you set `GOBIN` or `GOPATH`. **From a checkout**, you can replace both commands with `make install SETUP_FLAGS="--iphone --wifi"`. This installs to `~/.local/bin` by default.
 
