@@ -232,12 +232,7 @@ Run these commands from a terminal inside your graphical desktop session (not ov
   Confirm your rule exists in `/etc/udev/rules.d/` with a filename numbered below `73` (such as `70-uclip-android.rules`) so systemd's `73-seat-late.rules` applies `uaccess`. Reload rules with `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb`, then unplug and reconnect the phone. If you installed Ubuntu's `android-sdk-platform-tools-common` package (`GROUP="plugdev"`), check `id -nG` and log out and back in if `plugdev` is not listed.
 
 - **`no iPhone detected` or `pairing record unavailable` over Wi-Fi**
-  While the iPhone is plugged in via USB, check `systemctl status usbmuxd`. When you unplug the phone for Wi-Fi sync, `usbmuxd` stops and UClip reads the saved pairing record from `/var/lib/lockdown`. Verify that `/var/lib/lockdown` is readable (`755` directory, `644` `.plist` files, owned by `usbmux` on Ubuntu or `usbmuxd` on Fedora):
-
-  ```bash
-  ls -ld /var/lib/lockdown
-  ls -l /var/lib/lockdown
-  ```
+  While the iPhone is plugged in via USB, check `systemctl status usbmuxd`. When you unplug the phone for Wi-Fi sync, `usbmuxd` stops and UClip falls back to reading `<udid>.plist` from `/var/lib/lockdown` or `~/.local/share/pymobiledevice3`. Because pairing records contain private keys for iPhone sessions, do not make `/var/lib/lockdown` world-readable; if your user cannot read `/var/lib/lockdown`, either grant access only to your user (for example via group/ACL or a `0600` user-owned copy in `~/.local/share/pymobiledevice3/<udid>.plist`) or keep `usbmuxd` running.
 
   On Fedora, if SELinux is blocking `usbmuxd` access to `/var/lib/lockdown`, restore its context:
 
