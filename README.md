@@ -12,13 +12,7 @@ Other phone clipboard tools require a companion app or a custom keyboard. UClip 
 
 ## Install
 
-UClip requires Go 1.26 or newer. Add Go's binary directory to your `PATH`. It defaults to `~/go/bin`.
-
-```bash
-go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
-```
-
-Install the prerequisites for your platform before running setup:
+UClip requires Go 1.26 or newer. Install the prerequisites for your platform first:
 
 | Platform | Requirements |
 | --- | --- |
@@ -26,7 +20,13 @@ Install the prerequisites for your platform before running setup:
 | Linux and Android | USB device permissions and Android 10 or newer. On Arch Linux or Omarchy, run `sudo pacman -S --needed go android-udev`. |
 | macOS | Xcode Command Line Tools. |
 
-From a local checkout, `make install` builds UClip and runs setup. Pass `SETUP_FLAGS="--iphone --wifi"` or `SETUP_FLAGS="--android --wifi"` to include phone setup.
+Then install UClip with Go and add Go's binary directory to your `PATH`. It defaults to `~/go/bin`.
+
+```bash
+go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
+```
+
+From a local checkout, `make install` builds UClip, installs it to `~/.local/bin` by default or to `BINDIR`, and runs setup. Pass `SETUP_FLAGS="--iphone --wifi"` or `SETUP_FLAGS="--android --wifi"` to include phone setup.
 
 ## Setup
 
@@ -42,7 +42,7 @@ Omit `--wifi` for USB only. First-time pairing requires a USB data cable.
 
 1. Connect one unlocked iPhone by USB and tap **Trust** if the phone asks.
 2. If setup asks for Developer Mode, open **Settings**, then **Privacy and Security**, and turn on **Developer Mode**. Restart the phone, unlock it, and press **Enter** in the terminal.
-3. Unplug the phone for Wi-Fi sync. Keep both devices on the same network with Bonjour discovery available.
+3. Wait for setup to exit, then unplug the phone for Wi-Fi sync. Keep both devices on the same network with Bonjour discovery available.
 
 Follow the log with `journalctl --user -u uclip -f` and wait for `Ready for native text copy and paste`. To disable wireless access, reconnect the phone by USB and run `uclip iphone disable-wifi`.
 
@@ -54,11 +54,11 @@ Only enable USB debugging on a computer you trust. UClip implements the Android 
 uclip setup --android --wifi
 ```
 
-Omit `--wifi` for USB only. Use `--wifi` only on trusted networks, because it enables adb over TCP until the phone reboots. After a reboot, reconnect USB and rerun setup.
+Omit `--wifi` for USB only. Use `--wifi` only on trusted networks, because it enables adb over TCP until the phone reboots. After a reboot, run `uclip stop`, reconnect USB, and rerun `uclip setup --android --wifi`.
 
 1. On the phone, open **Settings**, then **Developer options**, and turn on **USB debugging**.
 2. Connect the phone by USB data cable and unlock it. Tap **Allow**, and check **Always allow from this computer**.
-3. Unplug the phone for Wi-Fi sync. Keep both devices on the same network.
+3. Wait for setup to exit, then unplug the phone for Wi-Fi sync. Keep both devices on the same network.
 
 Follow the log with `journalctl --user -u uclip -f` and wait for `android: connected via USB` or Wi-Fi.
 
@@ -110,11 +110,11 @@ On Linux, follow live logs with `journalctl --user -u uclip -f` and check servic
 
 ## Troubleshooting
 
-- **Command not found.** Add `~/go/bin` to your `PATH`. If you use mise shims, run `mise reshim`.
-- **Waiting for a paired phone.** Unlock the phone and check the USB data cable and USB permissions. For Wi-Fi, keep both devices on the same network. iPhone Wi-Fi requires Bonjour discovery, and Android Wi-Fi requires rerunning `uclip setup --android --wifi` after a phone reboot.
+- **Command not found.** Add `~/go/bin` to your `PATH` when installing with `go install`, or add `~/.local/bin` or your `BINDIR` when installing with `make install`. If you use mise shims, run `mise reshim`.
+- **Waiting for a paired phone.** Unlock the phone and check the USB data cable and USB permissions. For Wi-Fi, keep both devices on the same network. iPhone Wi-Fi requires Bonjour discovery. Android Wi-Fi requires running `uclip stop`, reconnecting USB, and rerunning `uclip setup --android --wifi` after a phone reboot.
 - **Missed copy.** Phone sync transfers new plain text only, and does not sync text copied while the phone is disconnected. On Android, phone sync transfers text up to 256 KiB and skips items that Android apps mark sensitive.
 - **Missing iPhone pasteboard service.** UClip downloads and mounts a verified Developer Disk Image on first run, which requires internet access.
-- **Revoking phone access.** On Android, run `uclip stop --android`, delete `~/.config/uclip/android.json`, and revoke USB debugging on the phone. On iPhone, run `uclip iphone disable-wifi` over USB or reset trusted computers on the phone.
+- **Revoking phone access.** On Android, run `uclip stop --android`, delete `~/.config/uclip/android.json`, and revoke USB debugging on the phone. On iPhone, reset trusted computers on the phone. To turn off wireless access only, run `uclip iphone disable-wifi` over USB. This does not remove computer trust or USB access.
 
 ## Development
 
