@@ -186,3 +186,7 @@ Desktop sync also supports experimental image and file transfers with `uclip up 
 ## Development
 
 `make build` produces `dist/uclip`. The Android helper ships prebuilt as `internal/android/uclip-server.dex`. After changing its Java source, run `make android-server`, using JDK 17, Android SDK platform 36 and build-tools 36.0.0. Run `make test` for the full Go test suite with race detection, or `make test-iphone` or `make test-android` for one bridge's tests. The bridge tests use simulated devices and require no phone. Linux clipboard tests use an isolated X server when Xvfb is available.
+
+## License
+
+UClip is licensed under the [MIT License](LICENSE).
