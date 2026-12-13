@@ -1,0 +1,249 @@
+# Ubuntu and Fedora Guide
+
+This guide covers installing prerequisites, configuring USB and firewall permissions, and running UClip on Ubuntu and Fedora. After installing prerequisites and the `uclip` binary, the pairing and daily commands are the same as in the [README](../README.md).
+
+## Desktop Environment Compatibility
+
+UClip runs as a systemd user service and needs a graphical Wayland or X11 session.
+
+| Desktop environment | Clipboard backend | Notes |
+| --- | --- | --- |
+| KDE Plasma, Sway, Hyprland, COSMIC, Niri | `linux (native Wayland)` | Uses `ext-data-control` or `wlr-data-control` directly. Works out of the box on Kubuntu, Fedora KDE Plasma Desktop, and Fedora Sway Spin. |
+| X11 sessions (Ubuntu Xorg, Xfce, MATE, Cinnamon) | `linux (native X11)` | Works directly over X11. |
+| GNOME on Wayland (default on Ubuntu Desktop and Fedora Workstation) | `linux (native X11)` via XWayland | GNOME's Mutter compositor does not expose `ext-data-control` or `wlr-data-control`, so UClip falls back to X11 through XWayland when `DISPLAY` is set. Because GNOME isolates unfocused XWayland clients, background clipboard reads from native Wayland apps can be unreliable or missed. |
+
+Run `uclip doctor` after installing to see which backend UClip detected.
+
+## Ubuntu
+
+These steps apply to Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, and newer releases.
+
+### 1. Install Go 1.26 or newer
+
+UClip requires Go 1.26 or newer.
+
+- **APT (recommended):**
+
+  ```bash
+  sudo apt update
+  sudo apt install -y golang-go
+  ```
+
+  Ubuntu 26.04 LTS and newer ship Go 1.26 directly. Ubuntu 24.04 LTS ships Go 1.22, which defaults to `GOTOOLCHAIN=auto` and automatically downloads Go 1.26 when you run `go install`. If `go env GOTOOLCHAIN` prints `local`, run `go env -w GOTOOLCHAIN=auto`.
+
+- **Alternatives:** You can also install the latest Go via Snap (`sudo snap install go --classic`) or from the official tarball at [go.dev/dl](https://go.dev/dl/).
+
+### 2. Install phone prerequisites (optional)
+
+Install only the prerequisites for the phone platforms you plan to sync.
+
+#### iPhone
+
+```bash
+sudo apt update
+sudo apt install -y usbmuxd
+```
+
+`usbmuxd` is activated automatically by `udev` when you connect an iPhone by USB and stops when you unplug it. (On Ubuntu Desktop it may already be installed.)
+
+#### Android
+
+UClip implements the Android debugging protocol directly, so you do **not** need to install `adb`. You only need USB device permissions (`udev` rules).
+
+- **Option A — Universal `uaccess` rule (recommended):** Grants USB access to your active desktop session for any Android phone exposing an ADB interface (`ff`/`42`/`01`), with no group changes or logout required:
+
+  ```bash
+  echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:ff4201:*", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-uclip-android.rules
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger --subsystem-match=usb
+  ```
+
+  Unplug and reconnect your phone after running these commands.
+
+- **Option B — Ubuntu package:**
+
+  ```bash
+  sudo apt update
+  sudo apt install -y android-sdk-platform-tools-common
+  sudo usermod -aG plugdev "$USER"
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger
+  ```
+
+  On Ubuntu 26.04 LTS and newer, `android-udev-rules` is also available. If `id -nG` did not already list `plugdev`, log out and back in, then reconnect your phone.
+
+### 3. Configure `ufw` (if enabled)
+
+Ubuntu Desktop disables `ufw` by default. If you have enabled it, allow the ports for the features you use:
+
+```bash
+# iPhone Wi-Fi discovery (Bonjour / mDNS)
+sudo ufw allow 5353/udp
+
+# Desktop sync over Tailscale
+sudo ufw allow in on tailscale0 to any port 8377 proto tcp
+
+# Only if hosting a UClip relay on this machine
+sudo ufw allow 8377/tcp
+```
+
+## Fedora
+
+These steps apply to Fedora Workstation, Fedora KDE Plasma Desktop, Fedora Spins, and Fedora Server.
+
+### 1. Install Go 1.26 or newer
+
+```bash
+sudo dnf install golang
+```
+
+Fedora 44 and newer ship Go 1.26 directly. On Fedora 43 and earlier, Fedora's `golang` package sets `GOTOOLCHAIN=local` by default, which prevents Go from downloading Go 1.26 automatically. Enable automatic toolchain selection so both `go install` and `uclip upgrade` work:
+
+```bash
+go env -w GOTOOLCHAIN=auto
+```
+
+Alternatively, install the official Go 1.26+ tarball from [go.dev/dl](https://go.dev/dl/).
+
+### 2. Install phone prerequisites (optional)
+
+Install only the prerequisites for the phone platforms you plan to sync.
+
+#### iPhone
+
+```bash
+sudo dnf install usbmuxd
+```
+
+On Fedora, `usbmuxd.service` is a `static` systemd unit triggered automatically by `udev` when you plug in an iPhone. You do not need to run `systemctl enable usbmuxd`.
+
+#### Android
+
+UClip implements the Android debugging protocol directly, so you do **not** need to install `adb`. Add a `uaccess` udev rule matching any Android phone exposing an ADB USB interface (`ff`/`42`/`01`), which grants USB access to your active desktop session without creating groups or logging out:
+
+```bash
+echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:ff4201:*", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-uclip-android.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb
+```
+
+Unplug and reconnect your phone after running these commands.
+
+### 3. Configure `firewalld` (if using a strict zone)
+
+Fedora Workstation and Fedora KDE Plasma Desktop default to the `FedoraWorkstation` zone, which already allows `mdns` (UDP `5353`) and ports `1025-65535/tcp` and `udp`—no firewall changes are needed.
+
+If your network interface is assigned to a stricter zone (such as `public` or Fedora Server), check which zone is active for that interface first:
+
+```bash
+firewall-cmd --get-active-zones
+```
+
+Then allow the services you need on that zone (replace `<zone>` with the zone name reported above):
+
+```bash
+# iPhone Wi-Fi discovery (Bonjour / mDNS)
+sudo firewall-cmd --permanent --zone=<zone> --add-service=mdns
+
+# Desktop sync or hosting a UClip relay on TCP 8377
+sudo firewall-cmd --permanent --zone=<zone> --add-port=8377/tcp
+
+sudo firewall-cmd --reload
+```
+
+## Install UClip
+
+Install UClip with Go:
+
+```bash
+go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
+```
+
+Neither Ubuntu nor Fedora adds `~/go/bin` to `PATH` by default. Add it to your shell configuration:
+
+```bash
+# Bash (default on Ubuntu and Fedora)
+echo 'export PATH="$HOME/go/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+If you use Zsh, add that line to `~/.zshrc`. If you use Fish, run `fish_add_path "$HOME/go/bin"`.
+
+### Building from a local checkout (optional)
+
+If you prefer to build from source with `make install`, install `git` and `make` first (`sudo apt install -y git make` on Ubuntu, or `sudo dnf install git make` on Fedora). `make install` places the binary in `~/.local/bin` by default and runs `uclip setup`.
+
+## Set Up and Verify
+
+Run these commands from a terminal inside your graphical desktop session (not over a headless SSH session):
+
+1. Check that UClip detects your clipboard backend:
+
+   ```bash
+   uclip doctor
+   ```
+
+2. Run setup for the devices you want to sync:
+
+   ```bash
+   # Desktop sync only
+   uclip setup
+
+   # Desktop + iPhone (omit --wifi for USB only)
+   uclip setup --iphone --wifi
+
+   # Desktop + Android (omit --wifi for USB only)
+   uclip setup --android --wifi
+   ```
+
+   To sync both an iPhone and an Android phone on the same Linux machine, run the `--iphone` and `--android` setup commands one after the other. Both bridges run inside the single `uclip.service` user service.
+
+   Follow the on-device pairing prompts described in the [README](../README.md#setup).
+
+3. Verify the background service and live logs:
+
+   ```bash
+   uclip status
+   systemctl --user status uclip
+   journalctl --user -u uclip -f
+   ```
+
+## Desktop Sync and Self-Hosted Relay
+
+- **Tailscale:** Install Tailscale on Ubuntu or Fedora with `curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`, then follow [Linux and macOS desktops](../README.md#linux-and-macos-desktops). Use `uclip peers` to check Tailscale visibility and `uclip status` to verify UClip connectivity.
+- **Self-hosted relay on a headless Ubuntu or Fedora server:** Follow [Optional encrypted relay](../README.md#optional-encrypted-relay) for relay and client configuration. Because `uclip setup --relay :8377` installs a systemd **user** service (`uclip-relay.service`), enable lingering on headless servers so it survives SSH logout and starts at boot:
+
+  ```bash
+  sudo loginctl enable-linger "$USER"
+  systemctl --user status uclip-relay
+  ```
+
+  Open TCP port `8377` in `ufw` (Ubuntu) or the active `firewalld` zone (Fedora), plus your cloud provider's security group if applicable.
+
+## Troubleshooting
+
+- **`go: module requires go >= 1.26.0 ... GOTOOLCHAIN=local`**
+  Run `go env -w GOTOOLCHAIN=auto` and rerun `go install` or `uclip upgrade`. This is most common on Fedora 43 and earlier because Fedora's `golang` RPM defaults to `GOTOOLCHAIN=local`.
+
+- **`run uclip setup in your Wayland or X11 session` or `connect to Wayland data-control or X11`**
+  Run `uclip setup` from a terminal inside your graphical desktop session, not over plain SSH. If you switched session types (for example, from Xorg to Wayland), rerun `uclip setup` so `~/.config/systemd/user/uclip.service` captures the current `WAYLAND_DISPLAY` and `DISPLAY` values. On GNOME Wayland, confirm XWayland is active (`echo "$DISPLAY"` is non-empty) and run `uclip doctor`.
+
+- **`adb cannot access the USB device. Check Android udev rules and reconnect the phone`**
+  Confirm your rule exists in `/etc/udev/rules.d/` with a filename numbered below `73` (such as `70-uclip-android.rules`) so systemd's `73-seat-late.rules` applies `uaccess`. Reload rules with `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb`, then unplug and reconnect the phone. If you installed Ubuntu's `android-sdk-platform-tools-common` package (`GROUP="plugdev"`), check `id -nG` and log out and back in if `plugdev` is not listed.
+
+- **`no iPhone detected` or `pairing record unavailable` over Wi-Fi**
+  While the iPhone is plugged in via USB, check `systemctl status usbmuxd`. When you unplug the phone for Wi-Fi sync, `usbmuxd` stops and UClip reads the saved pairing record from `/var/lib/lockdown`. Verify that `/var/lib/lockdown` is readable (`755` directory, `644` `.plist` files, owned by `usbmux` on Ubuntu or `usbmuxd` on Fedora):
+
+  ```bash
+  ls -ld /var/lib/lockdown
+  ls -l /var/lib/lockdown
+  ```
+
+  On Fedora, if SELinux is blocking `usbmuxd` access to `/var/lib/lockdown`, restore its context:
+
+  ```bash
+  sudo restorecon -Rv /var/lib/lockdown
+  ```
+
+- **`start uclip first, or install wl-clipboard or xclip for standalone copy`**
+  `uclip copy` talks to the running UClip background service over `$XDG_RUNTIME_DIR/uclip-copy.sock`. Start the service with `uclip start`, or install `wl-clipboard` (Wayland) or `xclip` (X11) via `apt` or `dnf` if you want `uclip copy` to work while the service is stopped.

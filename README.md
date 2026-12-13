@@ -20,6 +20,8 @@ UClip requires Go 1.26 or newer. Install the prerequisites for your platform fir
 | Linux and Android | USB device permissions and Android 10 or newer. On Arch Linux or Omarchy, run `sudo pacman -S --needed go android-udev`. |
 | macOS | Xcode Command Line Tools. |
 
+Using Ubuntu or Fedora? See the [Ubuntu and Fedora guide](docs/ubuntu-fedora.md) for `apt`/`dnf` prerequisites, Go toolchain setup, Android udev rules, GNOME/Wayland notes, and firewall configuration.
+
 Then install UClip with Go and add Go's binary directory to your `PATH`. It defaults to `~/go/bin`.
 
 ```bash
