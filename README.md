@@ -2,73 +2,71 @@
 
 # UClip
 
-**Universal clipboard for Linux, iPhone, Android, and macOS — with no app installed on your phone.**
+UClip syncs your system clipboard across Linux, iPhone, Android, and macOS without installing an app on your phone.
 
-Most clipboard sync tools make you install a companion app on your phone, switch to a custom keyboard, or open an app just to send a clip. UClip skips all of that. It talks directly to your iPhone or Android phone over USB or local Wi-Fi using built-in device protocols, so you just copy and paste with the native system clipboard.
+Other phone clipboard tools require a companion app or a custom keyboard. UClip does not install an app on iOS or Android. On iPhone, UClip connects to Apple's pasteboard service over `usbmuxd` and a local tunnel. On Android, UClip implements the Android debugging protocol and runs a temporary clipboard helper while the phone is connected. You copy and paste with the native system clipboard over USB or local Wi-Fi. Phone sync needs no cloud account, Mac, or Tailscale.
 
-- **Zero phone apps:** Nothing to install on iOS or Android — no companion app, custom keyboard, cloud account, Mac, or Tailscale required for phone sync.
-- **Seamless phone & desktop sync:** Copy plain text on iPhone or Android and paste on Linux (or vice versa). Pair both phones to Linux and copies flow between iPhone and Android too.
-- **Desktop-to-desktop sync:** Sync Linux and macOS clipboards over Tailscale or a self-hosted encrypted relay.
-- **Single background daemon:** On Linux, one `uclip` user service handles Wayland (with data-control) or X11/XWayland alongside both phone bridges.
+- Pair both an iPhone and an Android phone to Linux to sync copied text between the two phones.
+- Sync Linux and macOS desktops over Tailscale or a self-hosted encrypted relay.
+- On Linux, one `uclip` background service syncs the Wayland or X11 clipboard, including XWayland, and runs both phone bridges.
 
 ## Install
 
-Requires **Go 1.26+** with Go's binary directory on your `PATH` (typically `~/go/bin`).
+UClip requires Go 1.26 or newer. Add Go's binary directory to your `PATH`. It defaults to `~/go/bin`.
 
 ```bash
 go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
 ```
 
-Platform prerequisites:
+Install the prerequisites for your platform before running setup:
 
 | Platform | Requirements |
 | --- | --- |
-| **Linux + iPhone** | `usbmuxd` and a graphical session with systemd user services (e.g. `sudo pacman -S --needed go usbmuxd`) |
-| **Linux + Android** | USB device permissions (e.g. `sudo pacman -S --needed go android-udev`); Android 10+ |
-| **macOS** | Xcode Command Line Tools |
+| Linux and iPhone | `usbmuxd` and a graphical session with systemd user services. On Arch Linux or Omarchy, run `sudo pacman -S --needed go usbmuxd`. |
+| Linux and Android | USB device permissions and Android 10 or newer. On Arch Linux or Omarchy, run `sudo pacman -S --needed go android-udev`. |
+| macOS | Xcode Command Line Tools. |
 
-> From a local checkout, `make install` builds and runs setup (pass `SETUP_FLAGS="--iphone --wifi"` or `"--android --wifi"` as needed).
+From a local checkout, `make install` builds UClip and runs setup. Pass `SETUP_FLAGS="--iphone --wifi"` or `SETUP_FLAGS="--android --wifi"` to include phone setup.
 
 ## Setup
 
-### iPhone + Linux
+### iPhone and Linux
 
-Only pair with a computer you trust. Pairing grants access to device services beyond the clipboard, and copied text can reach your configured UClip peers.
+Only pair with a computer you trust. Pairing grants access to device services beyond the clipboard, and copied text may reach your configured UClip peers.
 
 ```bash
 uclip setup --iphone --wifi
 ```
 
-Omit `--wifi` for USB only. Initial trust always requires a USB data cable.
+Omit `--wifi` for USB only. First-time pairing requires a USB data cable.
 
-1. Connect **one unlocked iPhone** by USB and tap **Trust** if prompted.
-2. If prompted for Developer Mode, enable **Settings → Privacy & Security → Developer Mode**, restart, unlock, and press **Enter** in the terminal.
-3. Unplug for Wi-Fi sync (keep both devices on the same network with Bonjour available).
+1. Connect one unlocked iPhone by USB and tap **Trust** if the phone asks.
+2. If setup asks for Developer Mode, open **Settings**, then **Privacy and Security**, and turn on **Developer Mode**. Restart the phone, unlock it, and press **Enter** in the terminal.
+3. Unplug the phone for Wi-Fi sync. Keep both devices on the same network with Bonjour discovery available.
 
-Verify the connection with `journalctl --user -u uclip -f` and wait for **Ready for native text copy and paste**. To turn off wireless access later, reconnect via USB and run `uclip iphone disable-wifi`.
+Follow the log with `journalctl --user -u uclip -f` and wait for `Ready for native text copy and paste`. To disable wireless access, reconnect the phone by USB and run `uclip iphone disable-wifi`.
 
-### Android + Linux
+### Android and Linux
 
-Only enable USB debugging on a computer you trust. UClip speaks the Android debugging protocol directly, so `adb` does not need to be installed.
+Only enable USB debugging on a computer you trust. UClip implements the Android debugging protocol, so you do not need to install `adb`.
 
 ```bash
 uclip setup --android --wifi
 ```
 
-Omit `--wifi` for USB only. Use `--wifi` only on trusted networks (it enables adb over TCP until reboot; after rebooting the phone, reconnect USB and rerun setup).
+Omit `--wifi` for USB only. Use `--wifi` only on trusted networks, because it enables adb over TCP until the phone reboots. After a reboot, reconnect USB and rerun setup.
 
-1. Enable **Developer options → USB debugging** on the phone.
-2. Connect by USB data cable, unlock, and tap **Allow** (check **Always allow from this computer**).
-3. Unplug for Wi-Fi sync (keep both devices on the same network).
+1. On the phone, open **Settings**, then **Developer options**, and turn on **USB debugging**.
+2. Connect the phone by USB data cable and unlock it. Tap **Allow**, and check **Always allow from this computer**.
+3. Unplug the phone for Wi-Fi sync. Keep both devices on the same network.
 
-Verify with `journalctl --user -u uclip -f` and wait for **android: connected via USB** (or Wi-Fi).
+Follow the log with `journalctl --user -u uclip -f` and wait for `android: connected via USB` or Wi-Fi.
 
-Notes:
-- **Android Studio / scrcpy / Android 11+ Wireless debugging:** To share an existing `adb` server, run `uclip stop`, start your `adb` server (and `adb pair`/`adb connect` for Wireless debugging), then run `uclip start`.
-- **Android 12+ clipboard notice:** Hide the *"Shell pasted from your clipboard"* toast under **Settings → Privacy → Show clipboard access** (applies to all apps).
-- **Xiaomi / Redmi / POCO (HyperOS, MIUI):** Setup automatically grants the shell clipboard permission (`10053`) needed for phone-to-Linux sync.
+- **Sharing an adb server.** To use UClip alongside Android Studio, scrcpy, or Wireless debugging on Android 11 or newer, run `uclip stop`. Start your `adb` server, run `adb pair` and `adb connect` for Wireless debugging, and then run `uclip start`.
+- **Android 12 clipboard notice.** On Android 12 or newer, the phone shows a "Shell pasted from your clipboard" notice on each synced copy. To hide it for all apps, open **Settings**, then **Privacy**, and turn off **Show clipboard access**.
+- **Xiaomi, Redmi, and POCO phones.** On HyperOS and MIUI, setup grants shell clipboard permission 10053 so phone copies sync to Linux.
 
-### Linux & macOS desktops
+### Linux and macOS desktops
 
 Sign in to Tailscale with the same account on each desktop, then run:
 
@@ -77,11 +75,11 @@ uclip setup
 uclip status
 ```
 
-Setup installs and starts a systemd user service on Linux or a LaunchAgent on macOS. Either phone setup above already includes desktop sync.
+Setup installs and starts a systemd user service on Linux or a LaunchAgent on macOS. Either phone setup above includes desktop sync.
 
 #### Optional encrypted relay
 
-Run a relay on a Linux server with `uclip setup --relay :8377`, generate a shared secret once with `uclip keygen`, add it to `~/.config/uclip/config.json` on each desktop, and rerun `uclip setup`:
+Run a relay on a Linux server with `uclip setup --relay :8377`. Generate a shared secret once with `uclip keygen`. Add the secret and relay URL to `~/.config/uclip/config.json` on each desktop, then rerun `uclip setup`:
 
 ```json
 {
@@ -91,36 +89,39 @@ Run a relay on a Linux server with `uclip setup --relay :8377`, generate a share
 }
 ```
 
-Use `"relay"` for relay-only sync or `"hybrid"` to keep Tailscale discovery.
+Set `mode` to `"relay"` for relay-only sync, or `"hybrid"` to keep Tailscale discovery.
 
 ## Usage
 
-| Command | Description |
+| Command | Action |
 | --- | --- |
-| `uclip status` | Show daemon health, peers, and sync counts |
-| `uclip start` / `uclip stop` | Resume or stop background sync (add `--iphone` or `--android` to toggle one phone persistently) |
-| `uclip upgrade` | Install the latest stable release (`--check` to check only) |
-| `uclip up` | Run sync in the foreground (`--images --files` enables experimental desktop media sync) |
-| `uclip copy "hello"` / `uclip paste` | Write to or read from the local clipboard |
-| `uclip peers` / `uclip doctor` | List Tailscale peers or diagnose clipboard and Tailscale setup |
-| `uclip version` | Print the installed version |
+| `uclip status` | Show service health, peers, and sync counts. |
+| `uclip start` | Resume the background service. Add `--iphone` or `--android` to enable one phone. |
+| `uclip stop` | Stop the background service. Add `--iphone` or `--android` to pause one phone across logins. |
+| `uclip upgrade` | Install the latest stable release. Add `--check` to check without installing. |
+| `uclip up` | Run sync in the foreground. Add `--images --files` to enable experimental desktop media sync. |
+| `uclip copy "hello"` | Write text to the local clipboard. |
+| `uclip paste` | Print the local clipboard. |
+| `uclip peers` | List discovered Tailscale peers. |
+| `uclip doctor` | Check the clipboard backend and Tailscale. |
+| `uclip version` | Print the installed version. |
 
-On Linux, check live logs with `journalctl --user -u uclip -f` and service status with `systemctl --user status uclip`. Run `uclip setup --help` for all setup flags.
+On Linux, follow live logs with `journalctl --user -u uclip -f` and check service status with `systemctl --user status uclip`. Run `uclip setup --help` to list all setup flags.
 
 ## Troubleshooting
 
-- **`uclip: command not found`**: Ensure `~/go/bin` is on your `PATH`. If you use mise shims, run `mise reshim`.
-- **Waiting for a paired phone**: Unlock the phone and verify the USB data cable/permissions. For Wi-Fi, make sure both devices share the same network (Bonjour enabled for iPhone; rerun `uclip setup --android --wifi` after an Android reboot).
-- **A copy was missed**: Phone sync handles fresh plain text only (up to 256 KiB on Android, skipping clips marked sensitive) and does not backfill copies made while disconnected.
-- **iPhone pasteboard service missing**: UClip automatically fetches and mounts a verified Developer Disk Image; ensure internet access is available on first run.
-- **Revoking phone access**: On Android, pause sync (`uclip stop --android`), delete `~/.config/uclip/android.json`, and revoke USB debugging on the phone. On iPhone, run `uclip iphone disable-wifi` over USB or reset trusted computers on the phone.
+- **Command not found.** Add `~/go/bin` to your `PATH`. If you use mise shims, run `mise reshim`.
+- **Waiting for a paired phone.** Unlock the phone and check the USB data cable and USB permissions. For Wi-Fi, keep both devices on the same network. iPhone Wi-Fi requires Bonjour discovery, and Android Wi-Fi requires rerunning `uclip setup --android --wifi` after a phone reboot.
+- **Missed copy.** Phone sync transfers new plain text only, and does not sync text copied while the phone is disconnected. On Android, phone sync transfers text up to 256 KiB and skips items that Android apps mark sensitive.
+- **Missing iPhone pasteboard service.** UClip downloads and mounts a verified Developer Disk Image on first run, which requires internet access.
+- **Revoking phone access.** On Android, run `uclip stop --android`, delete `~/.config/uclip/android.json`, and revoke USB debugging on the phone. On iPhone, run `uclip iphone disable-wifi` over USB or reset trusted computers on the phone.
 
 ## Development
 
-- `make build` builds `dist/uclip`.
-- `make test` runs the full Go test suite with race detection (`make test-iphone` and `make test-android` test each bridge with simulated devices).
-- `make android-server` rebuilds the prebuilt `internal/android/uclip-server.dex` helper (requires JDK 17, Android SDK platform 36, and build-tools 36.0.0).
+- `make build` compiles `dist/uclip`.
+- `make test` runs the Go test suite with race detection. Run `make test-iphone` or `make test-android` to test one phone bridge with simulated devices.
+- `make android-server` rebuilds `internal/android/uclip-server.dex`. This target requires JDK 17, Android SDK platform 36, and build-tools 36.0.0.
 
 ## License
 
-UClip is licensed under the [MIT License](LICENSE).
+UClip uses the [MIT License](LICENSE).
