@@ -2,10 +2,13 @@
 
 # UClip
 
-Sync your system clipboard across **Linux, macOS, iPhone, and Android**.
+**Universal clipboard for Linux, iPhone, Android, and macOS — with no app installed on your phone.**
 
-- **Phone sync (Linux):** Copy and paste plain text with an iPhone or Android phone over USB or local Wi-Fi — no phone app, custom keyboard, Mac, or Tailscale required. Pair both phones to Linux and copies flow between them too.
-- **Desktop sync (Linux & macOS):** Sync clipboards across computers over Tailscale or a self-hosted encrypted relay.
+Most clipboard sync tools make you install a companion app on your phone, switch to a custom keyboard, or open an app just to send a clip. UClip skips all of that. It talks directly to your iPhone or Android phone over USB or local Wi-Fi using built-in device protocols, so you just copy and paste with the native system clipboard.
+
+- **Zero phone apps:** Nothing to install on iOS or Android — no companion app, custom keyboard, cloud account, Mac, or Tailscale required for phone sync.
+- **Seamless phone & desktop sync:** Copy plain text on iPhone or Android and paste on Linux (or vice versa). Pair both phones to Linux and copies flow between iPhone and Android too.
+- **Desktop-to-desktop sync:** Sync Linux and macOS clipboards over Tailscale or a self-hosted encrypted relay.
 - **Single background daemon:** On Linux, one `uclip` user service handles Wayland (with data-control) or X11/XWayland alongside both phone bridges.
 
 ## Install
