@@ -41,6 +41,34 @@ func setupHome(t *testing.T) string {
 	return home
 }
 
+func TestSetupUsesCurrentGraphicalSession(t *testing.T) {
+	home := setupHome(t)
+	t.Setenv("DISPLAY", ":1")
+	t.Setenv("XAUTHORITY", filepath.Join(home, ".mutter-Xwaylandauth.temporary"))
+	t.Setenv("TS_SOCKET", filepath.Join(home, "tailscale.sock"))
+	path := filepath.Join(home, "config/systemd/user/uclip.service")
+	if err := installFile(path, []byte("[Service]\nEnvironment=XAUTHORITY=/old/login\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("setup"); err != nil {
+		t.Fatal(err)
+	}
+	unit, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"} {
+		if strings.Contains(string(unit), key+"=") {
+			t.Errorf("unit pins %s to the setup session:\n%s", key, unit)
+		}
+	}
+	for _, want := range []string{unitArg("TS_SOCKET=" + os.Getenv("TS_SOCKET")), unitArg("XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME")), "WantedBy=default.target graphical-session.target"} {
+		if !strings.Contains(string(unit), want) {
+			t.Errorf("missing %q in unit:\n%s", want, unit)
+		}
+	}
+}
+
 func TestSetupIPhone(t *testing.T) {
 	home := setupHome(t)
 	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {

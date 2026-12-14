@@ -8,8 +8,8 @@ UClip runs as a systemd user service and needs a graphical Wayland or X11 sessio
 
 | Desktop environment | Clipboard backend | Notes |
 | --- | --- | --- |
-| KDE Plasma, Sway, Hyprland, COSMIC, Niri | `linux (native Wayland)` | Uses `ext-data-control` or `wlr-data-control` directly. Works out of the box on Kubuntu, Fedora KDE Plasma Desktop, and Fedora Sway Spin. |
-| X11 sessions (Ubuntu Xorg, Xfce, MATE, Cinnamon) | `linux (native X11)` | Works directly over X11. |
+| KDE Plasma, Sway, Hyprland, COSMIC, Niri | `linux (native Wayland)` | Uses `ext-data-control` or `wlr-data-control` directly. Support depends on the compositor version. |
+| X11 sessions (for example, Xfce on Ubuntu or Fedora) | `linux (native X11)` | Works directly over X11. |
 | GNOME on Wayland (default on Ubuntu Desktop and Fedora Workstation) | `linux (native X11)` via XWayland | GNOME's Mutter compositor does not expose `ext-data-control` or `wlr-data-control`, so UClip falls back to X11 through XWayland when `DISPLAY` is set. Because GNOME isolates unfocused XWayland clients, background clipboard reads from native Wayland apps can be unreliable or missed. |
 
 Run `uclip doctor` after installing to see which backend UClip detected.
@@ -97,7 +97,7 @@ These steps apply to Fedora Workstation, Fedora KDE Plasma Desktop, Fedora Spins
 sudo dnf install golang
 ```
 
-Fedora 44 and newer ship Go 1.26 directly. On Fedora 43 and earlier, Fedora's `golang` package sets `GOTOOLCHAIN=local` by default, which prevents Go from downloading Go 1.26 automatically. Enable automatic toolchain selection so both `go install` and `uclip upgrade` work:
+Check `go version`. Fedora can ship Go updates within a release. If your compiler is older than Go 1.26 and `go env GOTOOLCHAIN` prints `local`, enable automatic toolchain downloads for `go install` and `uclip upgrade`.
 
 ```bash
 go env -w GOTOOLCHAIN=auto
@@ -131,7 +131,7 @@ Unplug and reconnect your phone after running these commands.
 
 ### 3. Configure `firewalld` (if using a strict zone)
 
-Fedora Workstation and Fedora KDE Plasma Desktop default to the `FedoraWorkstation` zone, which already allows `mdns` (UDP `5353`) and ports `1025-65535/tcp` and `udp`—no firewall changes are needed.
+Fedora Workstation and Fedora KDE Plasma Desktop default to the `FedoraWorkstation` zone, which allows TCP and UDP ports 1025–65535. That range includes mDNS (UDP 5353) and UClip (TCP 8377).
 
 If your network interface is assigned to a stricter zone (such as `public` or Fedora Server), check which zone is active for that interface first:
 
@@ -171,7 +171,15 @@ If you use Zsh, add that line to `~/.zshrc`. If you use Fish, run `fish_add_path
 
 ### Building from a local checkout (optional)
 
-If you prefer to build from source with `make install`, install `git` and `make` first (`sudo apt install -y git make` on Ubuntu, or `sudo dnf install git make` on Fedora). `make install` places the binary in `~/.local/bin` by default and runs `uclip setup`.
+Install Go as described above, then install `git` and `make` with `sudo apt install -y git make` on Ubuntu or `sudo dnf install git make` on Fedora. From the repository root in a graphical session, run
+
+```bash
+make install
+export PATH="$HOME/.local/bin:$PATH"
+uclip status
+```
+
+`make install` runs setup automatically. Use your custom `BINDIR` in place of `~/.local/bin` if you set one. Add the export to your shell configuration if the directory is missing in new terminals.
 
 ## Set Up and Verify
 
@@ -210,7 +218,14 @@ Run these commands from a terminal inside your graphical desktop session (not ov
 
 ## Desktop Sync and Self-Hosted Relay
 
-- **Tailscale:** Install Tailscale on Ubuntu or Fedora with `curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`, then follow [Linux and macOS desktops](../README.md#linux-and-macos-desktops). Use `uclip peers` to check Tailscale visibility and `uclip status` to verify UClip connectivity.
+- **Tailscale** requires a signed-in device on each desktop. If `curl` is missing, run `sudo apt install -y curl` on Ubuntu or `sudo dnf install curl` on Fedora. Then run these commands in Bash.
+
+  ```bash
+  (set -o pipefail && curl -fsSL https://tailscale.com/install.sh | sh) && sudo tailscale up
+  tailscale status
+  ```
+
+  Follow [Linux and macOS desktops](../README.md#linux-and-macos-desktops). Use `uclip peers` to check Tailscale visibility and `uclip status` to verify UClip connectivity.
 - **Self-hosted relay on a headless Ubuntu or Fedora server:** Follow [Optional encrypted relay](../README.md#optional-encrypted-relay) for relay and client configuration. Because `uclip setup --relay :8377` installs a systemd **user** service (`uclip-relay.service`), enable lingering on headless servers so it survives SSH logout and starts at boot:
 
   ```bash
@@ -223,10 +238,21 @@ Run these commands from a terminal inside your graphical desktop session (not ov
 ## Troubleshooting
 
 - **`go: module requires go >= 1.26.0 ... GOTOOLCHAIN=local`**
-  Run `go env -w GOTOOLCHAIN=auto` and rerun `go install` or `uclip upgrade`. This is most common on Fedora 43 and earlier because Fedora's `golang` RPM defaults to `GOTOOLCHAIN=local`.
+  Run `go env -w GOTOOLCHAIN=auto` and rerun `go install` or `uclip upgrade`.
 
 - **`run uclip setup in your Wayland or X11 session` or `connect to Wayland data-control or X11`**
-  Run `uclip setup` from a terminal inside your graphical desktop session, not over plain SSH. If you switched session types (for example, from Xorg to Wayland), rerun `uclip setup` so `~/.config/systemd/user/uclip.service` captures the current `WAYLAND_DISPLAY` and `DISPLAY` values. On GNOME Wayland, confirm XWayland is active (`echo "$DISPLAY"` is non-empty) and run `uclip doctor`.
+  Run `uclip setup` from a terminal inside your graphical desktop session. On GNOME Wayland, confirm XWayland is active (`echo "$DISPLAY"` is non-empty) and run `uclip doctor`.
+
+- **Service fails after a new login or a switch between X11 and Wayland**
+
+  Older units can keep an expired XWayland authorization path. After updating UClip, run `uclip setup` once in your desktop session to replace the old unit. The service inherits the current display settings from the systemd user manager.
+
+  If `uclip doctor` works but the service cannot reach your display, check `systemctl --user show-environment` for `DISPLAY`, `WAYLAND_DISPLAY` and `XAUTHORITY`. For a window manager that does not publish them, add these commands to its session startup after the display is ready, including only the variables your session sets.
+
+  ```bash
+  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY
+  systemctl --user restart uclip
+  ```
 
 - **`adb cannot access the USB device. Check Android udev rules and reconnect the phone`**
   Confirm your rule exists in `/etc/udev/rules.d/` with a filename numbered below `73` (such as `70-uclip-android.rules`) so systemd's `73-seat-late.rules` applies `uaccess`. Reload rules with `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb`, then unplug and reconnect the phone. If you installed Ubuntu's `android-sdk-platform-tools-common` package (`GROUP="plugdev"`), check `id -nG` and log out and back in if `plugdev` is not listed.

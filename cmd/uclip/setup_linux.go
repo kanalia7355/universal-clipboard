@@ -98,13 +98,17 @@ WantedBy=default.target
 			return err
 		}
 	}
-	env := unitEnv("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "TS_SOCKET")
+	// Inherit the user manager's current display and runtime environment.
+	// Mutter creates a new XWayland authority file on every login.
+	env := unitEnv("XDG_CONFIG_HOME", "TS_SOCKET")
 	if _, err := loadAndroidPairing(); err == nil {
 		env += unitEnv("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT")
 	}
+	// The graphical target starts us again if the manager outlives a login.
+	// Keep default.target for desktops that never start the graphical target.
 	unit := `[Unit]
 Description=UClip desktop clipboard sync
-After=graphical-session.target network-online.target
+After=graphical-session-pre.target network-online.target
 PartOf=graphical-session.target
 
 [Service]
@@ -114,7 +118,7 @@ RestartSec=2
 TimeoutStopSec=8
 ` + env + `
 [Install]
-WantedBy=default.target
+WantedBy=default.target graphical-session.target
 `
 	if err := installUnit("uclip", unit, useIPhone); err != nil {
 		return err

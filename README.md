@@ -28,7 +28,7 @@ Then install UClip with Go and add Go's binary directory to your `PATH`. It defa
 go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
 ```
 
-From a local checkout, `make install` builds UClip, installs it to `~/.local/bin` by default or to `BINDIR`, and runs setup. Pass `SETUP_FLAGS="--iphone --wifi"` or `SETUP_FLAGS="--android --wifi"` to include phone setup.
+From a local checkout, `make install` builds UClip and runs setup. Add the install directory to your shell's `PATH` if needed. For the default directory, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell configuration for future terminals. If you set `BINDIR`, use that directory instead. Pass `SETUP_FLAGS="--iphone --wifi"` or `SETUP_FLAGS="--android --wifi"` to include phone setup.
 
 ## Setup
 
@@ -77,7 +77,7 @@ uclip setup
 uclip status
 ```
 
-Setup installs and starts a systemd user service on Linux or a LaunchAgent on macOS. Either phone setup above includes desktop sync.
+Setup installs and starts a systemd user service on Linux or a LaunchAgent on macOS. On Linux, run setup inside the graphical session. If an older service saved display settings that change at login, rerun `uclip setup` once after updating UClip to regenerate it. Either phone setup above includes desktop sync.
 
 #### Optional encrypted relay
 
