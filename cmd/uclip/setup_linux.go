@@ -110,6 +110,8 @@ WantedBy=default.target
 Description=UClip desktop clipboard sync
 After=graphical-session.target
 PartOf=graphical-session.target
+StartLimitIntervalSec=30s
+StartLimitBurst=8
 
 [Service]
 Type=notify
@@ -235,7 +237,7 @@ func installUnit(name, content string, explicitIPhone bool) error {
 		const entry = `[Desktop Entry]
 Type=Application
 Name=UClip
-Exec=sh -c "systemctl --user is-enabled --quiet uclip.service && systemctl --user restart uclip.service"
+Exec=sh -c "if systemctl --user is-enabled --quiet uclip.service; then systemctl --user --no-block restart uclip.service; fi"
 `
 		if err := installFile(filepath.Join(dir, "autostart", "uclip-session.desktop"), []byte(entry)); err != nil {
 			return err
@@ -358,8 +360,9 @@ func restartUpgradedServices(bin string) error {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(string(data), "\nExecStart=:"+unitArg(bin)+" ") {
-			if unit == "uclip.service" && (strings.Contains(string(data), `Environment="DISPLAY=`) || strings.Contains(string(data), `Environment="WAYLAND_DISPLAY=`)) {
+		content := string(data)
+		if strings.Contains(content, "\nExecStart=:"+unitArg(bin)+" ") {
+			if unit == "uclip.service" && (strings.Contains(content, `Environment="DISPLAY=`) || strings.Contains(content, `Environment="WAYLAND_DISPLAY=`)) {
 				fmt.Println("Run uclip setup once in your desktop session to update the service's display settings.")
 			}
 			args = append(args, unit)

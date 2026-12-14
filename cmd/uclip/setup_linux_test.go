@@ -67,7 +67,7 @@ func TestSetupUsesCurrentGraphicalSession(t *testing.T) {
 		unitArg("TS_SOCKET=" + os.Getenv("TS_SOCKET")),
 		unitArg("XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME")),
 		"Type=notify", "After=graphical-session.target", "PartOf=graphical-session.target",
-		"WantedBy=graphical-session.target",
+		"WantedBy=graphical-session.target", "StartLimitIntervalSec=30s", "StartLimitBurst=8",
 	} {
 		if !strings.Contains(string(unit), want) {
 			t.Errorf("missing %q in unit:\n%s", want, unit)

@@ -242,16 +242,21 @@ Run these commands from a terminal inside your graphical desktop session (not ov
 - **`run uclip setup in your Wayland or X11 session` or `connect to Wayland data-control or X11`**
   Run `uclip setup` from a terminal inside your graphical desktop session. On GNOME Wayland, confirm XWayland is active (`echo "$DISPLAY"` is non-empty) and run `uclip doctor`.
 
-- **Service fails after a new login or a switch between X11 and Wayland**
+- **Setup fails to start the service, or sync stops after login or a switch between X11 and Wayland**
 
   UClip v0.3.1 and earlier saved display settings that can expire at logout. After upgrading from those releases, run `uclip setup` once to replace the old unit without pairing your phones again. The new service inherits display settings from the systemd user manager. It starts through `graphical-session.target` or XDG autostart on desktops such as Xfce.
 
-  If `uclip doctor` works but the service cannot reach your display, check `systemctl --user show-environment` for `DISPLAY`, `WAYLAND_DISPLAY` and `XAUTHORITY`. If your window manager does not publish them or supports neither startup mechanism, run these commands after the display is ready and add them to your session startup. Include only the variables your session sets.
+  If setup asks you to check your display settings or the service never starts, run `journalctl --user -u uclip -n 20`. A successful `uclip doctor` checks your terminal's environment. Compare its display settings with `systemctl --user show-environment`. If your window manager does not publish them or supports neither startup mechanism, add the following commands to your session startup after the display is ready. Include only the variables your session sets.
 
   ```bash
   systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY
+  systemctl --user reset-failed uclip
   systemctl --user restart uclip
   ```
+
+  To recover from a failed setup now, run the import and reset commands above in a desktop terminal, then rerun `uclip setup` and check `uclip status`.
+
+  To turn off automatic startup, run `systemctl --user disable --now uclip.service`. You can then remove `~/.config/autostart/uclip-session.desktop` and any startup commands you added yourself.
 
 - **`adb cannot access the USB device. Check Android udev rules and reconnect the phone`**
   Confirm your rule exists in `/etc/udev/rules.d/` with a filename numbered below `73` (such as `70-uclip-android.rules`) so systemd's `73-seat-late.rules` applies `uaccess`. Reload rules with `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb`, then unplug and reconnect the phone. If you installed Ubuntu's `android-sdk-platform-tools-common` package (`GROUP="plugdev"`), check `id -nG` and log out and back in if `plugdev` is not listed.
