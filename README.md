@@ -127,7 +127,7 @@ On Linux, follow live logs with `journalctl --user -u uclip -f` and check servic
 
 ## Troubleshooting
 
-- **Linux setup fails or sync is off after login.** If `uclip doctor` works in a terminal but the service cannot reach the display or never starts, check the [session startup instructions](docs/ubuntu-fedora.md#troubleshooting). These also apply to Arch and custom window managers.
+- **Linux setup fails or sync is off after login.** If `uclip doctor` works in a terminal but the service cannot reach the display or never starts, check the [session startup instructions](docs/ubuntu-fedora.md#session-startup). These also apply to Arch and custom window managers.
 - **Command not found.** Add `~/go/bin` to your `PATH` when installing with `go install`, or add `~/.local/bin` or your `BINDIR` when installing with `make install`. If you use mise shims, run `mise reshim`.
 - **Waiting for a paired phone.** Unlock the phone and check the USB data cable and USB permissions. For Wi-Fi, keep both devices on the same network. iPhone Wi-Fi requires Bonjour discovery. Android Wi-Fi requires running `uclip stop`, reconnecting USB, and rerunning `uclip setup --android --wifi` after a phone reboot.
 - **Missed copy.** Phone sync transfers new plain text only, and does not sync text copied while the phone is disconnected. On Android, phone sync transfers text up to 256 KiB and skips items that Android apps mark sensitive.

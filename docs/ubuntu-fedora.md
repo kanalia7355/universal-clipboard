@@ -12,7 +12,7 @@ UClip runs as a systemd user service and needs a graphical Wayland or X11 sessio
 | X11 sessions (for example, Xfce on Ubuntu or Fedora) | `linux (native X11)` | Works directly over X11. |
 | GNOME on Wayland (default on Ubuntu Desktop and Fedora Workstation) | `linux (native X11)` via XWayland | GNOME's Mutter compositor does not expose `ext-data-control` or `wlr-data-control`, so UClip falls back to X11 through XWayland when `DISPLAY` is set. Because GNOME isolates unfocused XWayland clients, background clipboard reads from native Wayland apps can be unreliable or missed. |
 
-Run `uclip doctor` after installing to see which backend UClip detected.
+Run `uclip doctor` after installing to see which backend UClip detected. If you launch Sway, Hyprland or an X11 window manager without a session manager, check [session startup](#session-startup) before logging out.
 
 ## Ubuntu
 
@@ -243,30 +243,7 @@ Run these commands from a terminal inside your graphical desktop session (not ov
   Run `uclip setup` from a terminal inside your graphical desktop session. On GNOME Wayland, confirm XWayland is active (`echo "$DISPLAY"` is non-empty) and run `uclip doctor`.
 
 - **Setup fails to start the service, or sync stops after login or a switch between X11 and Wayland**
-
-  UClip v0.3.1 and earlier saved display settings that can expire at logout. After upgrading from those releases, run `uclip setup` once to replace the old unit without pairing your phones again. The new service inherits display settings from the systemd user manager. It starts through `graphical-session.target` or XDG autostart on desktops such as Xfce.
-
-  If setup leaves an enabled but inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to migrate iPhone sync. Add `--wifi` if you use Wi-Fi sync.
-
-  If setup asks you to check your display settings or the service never starts, run `journalctl --user -u uclip -n 20`. A successful `uclip doctor` checks your terminal's environment. Compare its display settings with `systemctl --user show-environment`. If your window manager does not publish them or supports neither startup mechanism, run this Bash snippet at session startup after the display is ready. It clears settings left over from the previous session, such as `WAYLAND_DISPLAY` when switching to X11.
-
-  ```bash
-  for var in DISPLAY WAYLAND_DISPLAY XAUTHORITY; do
-    if [[ -n ${!var:-} ]]; then
-      systemctl --user import-environment "$var"
-    else
-      systemctl --user unset-environment "$var"
-    fi
-  done
-  if systemctl --user is-enabled --quiet uclip.service; then
-    systemctl --user reset-failed uclip
-    systemctl --user restart uclip
-  fi
-  ```
-
-  To recover from a failed setup now, run the snippet in a Bash terminal on your desktop, then rerun `uclip setup` and check `uclip status`.
-
-  To turn off automatic startup, run `systemctl --user disable --now uclip.service`. You can then remove `~/.config/autostart/uclip-session.desktop` and any startup commands you added yourself.
+  Check [session startup](#session-startup) and run `journalctl --user -u uclip -n 20`.
 
 - **`adb cannot access the USB device. Check Android udev rules and reconnect the phone`**
   Confirm your rule exists in `/etc/udev/rules.d/` with a filename numbered below `73` (such as `70-uclip-android.rules`) so systemd's `73-seat-late.rules` applies `uaccess`. Reload rules with `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb`, then unplug and reconnect the phone. If you installed Ubuntu's `android-sdk-platform-tools-common` package (`GROUP="plugdev"`), check `id -nG` and log out and back in if `plugdev` is not listed.
@@ -282,3 +259,36 @@ Run these commands from a terminal inside your graphical desktop session (not ov
 
 - **`start uclip first, or install wl-clipboard or xclip for standalone copy`**
   `uclip copy` talks to the running UClip background service over `$XDG_RUNTIME_DIR/uclip-copy.sock`. Start the service with `uclip start`, or install `wl-clipboard` (Wayland) or `xclip` (X11) via `apt` or `dnf` if you want `uclip copy` to work while the service is stopped.
+
+## Session startup
+
+UClip starts through `graphical-session.target` on desktops such as GNOME and through XDG autostart on desktops such as Xfce. If either works, you can skip the manual startup script below.
+
+**Upgrading from v0.3.1 or earlier?** Those releases saved display settings that can expire at logout. Run `uclip setup` once with the new binary to replace the old service without pairing your phones again. If setup leaves an enabled but inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to migrate iPhone sync. Add `--wifi` if you use Wi-Fi sync.
+
+### Window managers without automatic startup
+
+Run `systemctl --user is-active graphical-session.target`. If it reports `inactive` and your window manager skips XDG autostart, configure it to run the script below once per login. You may also need it if `uclip doctor` succeeds in a terminal but the service cannot reach your display. Compare your terminal's display settings with `systemctl --user show-environment`.
+
+Save this script as `~/.local/bin/uclip-session` (create the directory with `mkdir -p ~/.local/bin` if needed). It clears settings left over from the previous session, such as `WAYLAND_DISPLAY` when switching to X11.
+
+```bash
+#!/bin/bash
+for var in DISPLAY WAYLAND_DISPLAY XAUTHORITY; do
+  if [[ -n ${!var:-} ]]; then
+    systemctl --user import-environment "$var"
+  else
+    systemctl --user unset-environment "$var"
+  fi
+done
+if systemctl --user is-enabled --quiet uclip.service; then
+  systemctl --user reset-failed uclip
+  systemctl --user restart uclip
+fi
+```
+
+Run `chmod +x ~/.local/bin/uclip-session`. Add the script to your window manager's startup commands after the display is ready. For example, in Sway or i3 add `exec ~/.local/bin/uclip-session` to the config. For `startx`, run the script in `~/.xinitrc` before the final `exec` that starts the window manager.
+
+If setup failed, run `~/.local/bin/uclip-session` from a desktop terminal now, then rerun `uclip setup` and check `uclip status`.
+
+To turn off automatic startup, run `systemctl --user disable --now uclip.service`. You can then remove `~/.config/autostart/uclip-session.desktop` and any startup commands you added yourself.

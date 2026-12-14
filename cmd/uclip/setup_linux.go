@@ -32,6 +32,8 @@ func setupFlags() []cli.Flag {
 	}
 }
 
+const sessionStartupURL = "https://github.com/narasaka/universal-clipboard/blob/main/docs/ubuntu-fedora.md#session-startup"
+
 func runSetup(ctx context.Context, c *cli.Command) error {
 	useIPhone, useAndroid := c.Bool("iphone"), c.Bool("android")
 	wifi, reuse, relay := c.Bool("wifi"), c.Bool("reuse"), c.String("relay")
@@ -127,8 +129,13 @@ WantedBy=graphical-session.target
 		return err
 	}
 	warnSharedPairing()
+	// Xfce and standalone window managers can both leave this target
+	// inactive. Only the former necessarily runs XDG autostart entries.
+	if exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", "graphical-session.target").Run() != nil {
+		fmt.Println("If your window manager skips XDG autostart, add UClip to your session startup. See", sessionStartupURL)
+	}
 	if !hasPhone {
-		setupComplete("Desktop sync starts automatically at login.", "Status  uclip status")
+		setupComplete("Desktop sync is running.", "Status  uclip status")
 		return nil
 	}
 	if useIPhone && !cfg.IPhoneEnabled {
@@ -257,7 +264,7 @@ Exec=sh -c "if systemctl --user is-enabled --quiet uclip.service; then systemctl
 	}
 	err = runCommand("systemctl", "--user", "restart", file)
 	if err != nil && name == "uclip" {
-		return fmt.Errorf("%w. Check journalctl --user -u uclip and ensure your desktop exports its display settings to systemd", err)
+		return fmt.Errorf("%w. Check journalctl --user -u uclip and ensure your desktop exports its display settings to systemd. See %s", err, sessionStartupURL)
 	}
 	return err
 }
