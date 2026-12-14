@@ -137,36 +137,44 @@ func TestUpgradeExplainsPinnedDisplay(t *testing.T) {
 	}
 }
 
-func TestStatusAfterLegacyUpgrade(t *testing.T) {
+func TestDiagnosticsAfterLegacyUpgrade(t *testing.T) {
 	home := setupHome(t)
+	t.Setenv("TS_SOCKET", filepath.Join(home, "absent"))
+	openClipboard = func(clipboard.Options) (clipboard.Backend, error) { return nil, os.ErrNotExist }
 	bin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, "config/systemd/user/uclip.service")
 	for _, tc := range []struct {
-		bin  string
-		json bool
-		want bool
+		bin      string
+		args     []string
+		wantErr  string
+		wantHint bool
 	}{
-		{bin, false, true},
-		{bin, true, false},
-		{"/other/uclip", false, false},
+		{bin, []string{"status", "--port", "0"}, "daemon not reachable", true},
+		{bin, []string{"status", "--port", "0", "--json"}, "daemon not reachable", false},
+		{"/other/uclip", []string{"status", "--port", "0"}, "daemon not reachable", false},
+		{bin, []string{"doctor"}, "", true},
+		{bin, []string{"up"}, "init clipboard backend", true},
+		{bin, []string{"up", "--port", "12345"}, "init clipboard backend", false},
 	} {
 		unit := "[Service]\nExecStart=:" + unitArg(tc.bin) + " up\nEnvironment=\"DISPLAY=:0\"\n"
 		if err := installFile(path, []byte(unit)); err != nil {
 			t.Fatal(err)
 		}
 		output := captureSetupOutput(t, func() error {
-			// The pinned service may be down. Status must still report that.
-			err := runCLI("status", "--port", "0", "--json="+strconv.FormatBool(tc.json))
-			if err == nil || !strings.Contains(err.Error(), "daemon not reachable") {
-				t.Fatalf("unexpected status result: %v", err)
+			err := runCLI(tc.args...)
+			if tc.wantErr == "" {
+				return err
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("unexpected result for %v: %v", tc.args, err)
 			}
 			return nil
 		})
-		if strings.Contains(output, "Run uclip setup once") != tc.want {
-			t.Errorf("unexpected status output for %+v: %q", tc, output)
+		if strings.Contains(output, "Run uclip setup once") != tc.wantHint {
+			t.Errorf("unexpected output for %+v: %q", tc, output)
 		}
 	}
 }

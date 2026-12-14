@@ -157,6 +157,11 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 		CacheDir:        config.CacheDir(),
 	})
 	if err != nil {
+		// A legacy unit can fail before status is reachable. Include the
+		// migration instructions alongside the backend error in the journal.
+		if c.NumFlags() == 0 {
+			checkDisplayMigration()
+		}
 		return fmt.Errorf("init clipboard backend: %w", err)
 	}
 	defer backend.Close()

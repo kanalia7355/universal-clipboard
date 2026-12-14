@@ -136,12 +136,21 @@ Fedora Workstation and Fedora KDE Plasma Desktop default to the `FedoraWorkstati
 If your network interface is assigned to a stricter zone (such as `public` or Fedora Server), check which zone is active for that interface first:
 
 ```bash
-firewall-cmd --get-active-zones
+sudo firewall-cmd --get-active-zones
 ```
 
 Run only the rules you need. Replace each placeholder with the zone for the indicated interface. A zone rule affects **every interface in that zone**.
 
-For desktop sync, [set up Tailscale](#desktop-sync-and-self-hosted-relay) first and check the zone for `tailscale0`. Skip the TCP rule if that zone already allows traffic. If the zone blocks TCP 8377 and also contains other interfaces, give `tailscale0` a dedicated zone before opening the port.
+For desktop sync, [set up Tailscale](#desktop-sync-and-self-hosted-relay) before checking which zone contains `tailscale0`. Skip the TCP rule if the zone already allows the traffic.
+
+If the zone blocks TCP 8377 and also contains other interfaces, you can create a dedicated zone for `tailscale0`. Moving the interface changes the rules for **all** tailnet services. From a local terminal, check which services you still need (including SSH) and allow those in the new zone before reloading.
+
+```bash
+sudo firewall-cmd --permanent --new-zone=uclip-tailnet
+sudo firewall-cmd --permanent --zone=uclip-tailnet --change-interface=tailscale0
+```
+
+Use `uclip-tailnet` for `<tailscale-zone>` below if you created that zone. Otherwise use the existing dedicated zone.
 
 ```bash
 # iPhone Wi-Fi discovery (Bonjour / mDNS)
@@ -184,7 +193,7 @@ export PATH="$HOME/.local/bin:$PATH"
 uclip status
 ```
 
-`make install` runs setup automatically. Use your custom `BINDIR` in place of `~/.local/bin` if you set one. On Ubuntu, your login profile normally adds `~/.local/bin` at the next login. To make it available in new terminals immediately, add the export to `~/.bashrc`.
+`make install` runs setup automatically. Use your custom `BINDIR` in place of `~/.local/bin` if you set one. On Ubuntu, your login profile normally adds `~/.local/bin` at the next login. To make it available in new terminals immediately, add the export to `~/.bashrc` for Bash or `~/.zshrc` for Zsh.
 
 ## Set Up and Verify
 
@@ -290,7 +299,9 @@ for var in DISPLAY WAYLAND_DISPLAY XAUTHORITY; do
   fi
 done
 if systemctl --user is-enabled --quiet uclip.service; then
-  systemctl --user reset-failed uclip
+  if systemctl --user is-failed --quiet uclip; then
+    systemctl --user reset-failed uclip
+  fi
   systemctl --user restart uclip
 fi
 ```
