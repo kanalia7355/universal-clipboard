@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,15 +74,47 @@ func TestSetupUsesCurrentGraphicalSession(t *testing.T) {
 			t.Errorf("missing %q in unit:\n%s", want, unit)
 		}
 	}
-	entry, err := os.ReadFile(filepath.Join(home, "config/autostart/uclip-session.desktop"))
-	if err != nil || !strings.Contains(string(entry), "restart uclip.service") || !strings.Contains(string(entry), "is-enabled") {
-		t.Fatalf("missing session startup fallback: %s (%v)", entry, err)
-	}
 	calls, err := os.ReadFile(filepath.Join(home, "calls"))
 	ctl := filepath.Join(home, "bin", "systemctl") + " --user "
 	want := ctl + "daemon-reload\n" + ctl + "reenable --quiet uclip.service\n" + ctl + "restart uclip.service\n"
 	if err != nil || string(calls) != want {
 		t.Fatalf("unexpected service migration: %s (%v)", calls, err)
+	}
+}
+
+func TestSessionAutostartRespectsDisabledService(t *testing.T) {
+	home := setupHome(t)
+	if err := runCLI("setup"); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := os.ReadFile(filepath.Join(home, "config/autostart/uclip-session.desktop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, command, ok := strings.Cut(string(entry), "Exec=sh -c ")
+	if !ok {
+		t.Fatalf("missing autostart command: %s", entry)
+	}
+	line, _, _ := strings.Cut(command, "\n")
+	script, err := strconv.Unquote(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stub = `#!/bin/sh
+case "$*" in
+  "--user is-enabled --quiet uclip.service") exit "$ENABLED_STATUS" ;;
+  "--user --no-block restart uclip.service") test "$ENABLED_STATUS" = 0 && echo restarted ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte(stub), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for status, want := range map[string]string{"1": "", "0": "restarted\n"} {
+		t.Setenv("ENABLED_STATUS", status)
+		if got, err := exec.Command("/bin/sh", "-c", script).CombinedOutput(); err != nil || string(got) != want {
+			t.Fatalf("is-enabled exit %s: got %q (%v), want %q", status, got, err, want)
+		}
 	}
 }
 

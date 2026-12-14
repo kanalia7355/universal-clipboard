@@ -92,6 +92,8 @@ Setup installs and starts a systemd user service on Linux or a LaunchAgent on ma
 
 On Linux, run setup in your desktop session. **Upgrading from v0.3.1 or earlier?** After `uclip upgrade` installs a newer release, run `uclip setup` once to replace the old service. This keeps your saved phone pairings.
 
+If setup says it left an inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to move iPhone sync into the desktop service. Add `--wifi` if you use Wi-Fi sync.
+
 #### Optional encrypted relay
 
 Run a relay on a Linux server with `uclip setup --relay :8377`. Generate a shared secret once with `uclip keygen`. Add the secret and relay URL to `~/.config/uclip/config.json` on each desktop, then rerun `uclip setup`:

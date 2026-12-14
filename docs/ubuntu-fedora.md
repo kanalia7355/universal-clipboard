@@ -246,15 +246,25 @@ Run these commands from a terminal inside your graphical desktop session (not ov
 
   UClip v0.3.1 and earlier saved display settings that can expire at logout. After upgrading from those releases, run `uclip setup` once to replace the old unit without pairing your phones again. The new service inherits display settings from the systemd user manager. It starts through `graphical-session.target` or XDG autostart on desktops such as Xfce.
 
-  If setup asks you to check your display settings or the service never starts, run `journalctl --user -u uclip -n 20`. A successful `uclip doctor` checks your terminal's environment. Compare its display settings with `systemctl --user show-environment`. If your window manager does not publish them or supports neither startup mechanism, add the following commands to your session startup after the display is ready. Include only the variables your session sets.
+  If setup leaves an enabled but inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to migrate iPhone sync. Add `--wifi` if you use Wi-Fi sync.
+
+  If setup asks you to check your display settings or the service never starts, run `journalctl --user -u uclip -n 20`. A successful `uclip doctor` checks your terminal's environment. Compare its display settings with `systemctl --user show-environment`. If your window manager does not publish them or supports neither startup mechanism, run this Bash snippet at session startup after the display is ready. It clears settings left over from the previous session, such as `WAYLAND_DISPLAY` when switching to X11.
 
   ```bash
-  systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY
-  systemctl --user reset-failed uclip
-  systemctl --user restart uclip
+  for var in DISPLAY WAYLAND_DISPLAY XAUTHORITY; do
+    if [[ -n ${!var:-} ]]; then
+      systemctl --user import-environment "$var"
+    else
+      systemctl --user unset-environment "$var"
+    fi
+  done
+  if systemctl --user is-enabled --quiet uclip.service; then
+    systemctl --user reset-failed uclip
+    systemctl --user restart uclip
+  fi
   ```
 
-  To recover from a failed setup now, run the import and reset commands above in a desktop terminal, then rerun `uclip setup` and check `uclip status`.
+  To recover from a failed setup now, run the snippet in a Bash terminal on your desktop, then rerun `uclip setup` and check `uclip status`.
 
   To turn off automatic startup, run `systemctl --user disable --now uclip.service`. You can then remove `~/.config/autostart/uclip-session.desktop` and any startup commands you added yourself.
 
