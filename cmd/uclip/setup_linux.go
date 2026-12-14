@@ -104,21 +104,22 @@ WantedBy=default.target
 	if _, err := loadAndroidPairing(); err == nil {
 		env += unitEnv("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT")
 	}
-	// The graphical target starts us again if the manager outlives a login.
-	// Keep default.target for desktops that never start the graphical target.
+	// default.target also starts for SSH and lingering users, before any
+	// display exists. Tie the service to the graphical login instead.
 	unit := `[Unit]
 Description=UClip desktop clipboard sync
-After=graphical-session-pre.target network-online.target
+After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
+Type=notify
 ExecStart=:` + unitArg(bin) + ` up
 Restart=always
-RestartSec=2
+RestartSec=3
 TimeoutStopSec=8
 ` + env + `
 [Install]
-WantedBy=default.target graphical-session.target
+WantedBy=graphical-session.target
 `
 	if err := installUnit("uclip", unit, useIPhone); err != nil {
 		return err
@@ -225,10 +226,25 @@ func installUnit(name, content string, explicitIPhone bool) error {
 	if err := installFile(filepath.Join(dir, "systemd", "user", file), []byte(content)); err != nil {
 		return err
 	}
+	enable := "enable"
+	if name == "uclip" {
+		// Replace the old default.target link. Xfce uses XDG autostart
+		// without graphical-session.target. Restart even on the way back
+		// to GNOME if the user manager kept the old X11 process alive.
+		enable = "reenable"
+		const entry = `[Desktop Entry]
+Type=Application
+Name=UClip
+Exec=sh -c "systemctl --user is-enabled --quiet uclip.service && systemctl --user restart uclip.service"
+`
+		if err := installFile(filepath.Join(dir, "autostart", "uclip-session.desktop"), []byte(entry)); err != nil {
+			return err
+		}
+	}
 	if err := runCommand("systemctl", "--user", "daemon-reload"); err != nil {
 		return err
 	}
-	if err := runCommand("systemctl", "--user", "enable", "--quiet", file); err != nil {
+	if err := runCommand("systemctl", "--user", enable, "--quiet", file); err != nil {
 		return err
 	}
 	// Keep the previous helper until the replacement unit is installed.
@@ -237,7 +253,11 @@ func installUnit(name, content string, explicitIPhone bool) error {
 			return err
 		}
 	}
-	return runCommand("systemctl", "--user", "restart", file)
+	err = runCommand("systemctl", "--user", "restart", file)
+	if err != nil && name == "uclip" {
+		return fmt.Errorf("%w. Check journalctl --user -u uclip and ensure your desktop exports its display settings to systemd", err)
+	}
+	return err
 }
 
 func pairingPath() string {
@@ -339,6 +359,9 @@ func restartUpgradedServices(bin string) error {
 			return err
 		}
 		if strings.Contains(string(data), "\nExecStart=:"+unitArg(bin)+" ") {
+			if unit == "uclip.service" && (strings.Contains(string(data), `Environment="DISPLAY=`) || strings.Contains(string(data), `Environment="WAYLAND_DISPLAY=`)) {
+				fmt.Println("Run uclip setup once in your desktop session to update the service's display settings.")
+			}
 			args = append(args, unit)
 		} else if unit == "uclip-iphone.service" {
 			otherPhone = true

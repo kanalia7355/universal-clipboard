@@ -171,7 +171,7 @@ If you use Zsh, add that line to `~/.zshrc`. If you use Fish, run `fish_add_path
 
 ### Building from a local checkout (optional)
 
-Install Go as described above, then install `git` and `make` with `sudo apt install -y git make` on Ubuntu or `sudo dnf install git make` on Fedora. From the repository root in a graphical session, run
+Install Go as described above, then install `git` and `make` with `sudo apt install -y git make` on Ubuntu or `sudo dnf install git make` on Fedora. Open a terminal in your graphical session. If you need a checkout, run `git clone https://github.com/narasaka/universal-clipboard.git && cd universal-clipboard`. Run the following commands from the repository root.
 
 ```bash
 make install
@@ -179,7 +179,7 @@ export PATH="$HOME/.local/bin:$PATH"
 uclip status
 ```
 
-`make install` runs setup automatically. Use your custom `BINDIR` in place of `~/.local/bin` if you set one. Add the export to your shell configuration if the directory is missing in new terminals.
+`make install` runs setup automatically. Use your custom `BINDIR` in place of `~/.local/bin` if you set one. On Ubuntu, your login profile normally adds `~/.local/bin` at the next login. To make it available in new terminals immediately, add the export to `~/.bashrc`.
 
 ## Set Up and Verify
 
@@ -218,11 +218,10 @@ Run these commands from a terminal inside your graphical desktop session (not ov
 
 ## Desktop Sync and Self-Hosted Relay
 
-- **Tailscale** requires a signed-in device on each desktop. If `curl` is missing, run `sudo apt install -y curl` on Ubuntu or `sudo dnf install curl` on Fedora. Then run these commands in Bash.
+- **Tailscale** connects desktops signed in to the same tailnet. If `curl` is missing, run `sudo apt install -y curl` on Ubuntu or `sudo dnf install curl` on Fedora. Then run these commands in Bash.
 
   ```bash
-  (set -o pipefail && curl -fsSL https://tailscale.com/install.sh | sh) && sudo tailscale up
-  tailscale status
+  (set -o pipefail && curl -fsSL https://tailscale.com/install.sh | sh) && sudo tailscale up && tailscale status
   ```
 
   Follow [Linux and macOS desktops](../README.md#linux-and-macos-desktops). Use `uclip peers` to check Tailscale visibility and `uclip status` to verify UClip connectivity.
@@ -245,9 +244,9 @@ Run these commands from a terminal inside your graphical desktop session (not ov
 
 - **Service fails after a new login or a switch between X11 and Wayland**
 
-  Older units can keep an expired XWayland authorization path. After updating UClip, run `uclip setup` once in your desktop session to replace the old unit. The service inherits the current display settings from the systemd user manager.
+  UClip v0.3.1 and earlier saved display settings that can expire at logout. After upgrading from those releases, run `uclip setup` once to replace the old unit without pairing your phones again. The new service inherits display settings from the systemd user manager. It starts through `graphical-session.target` or XDG autostart on desktops such as Xfce.
 
-  If `uclip doctor` works but the service cannot reach your display, check `systemctl --user show-environment` for `DISPLAY`, `WAYLAND_DISPLAY` and `XAUTHORITY`. For a window manager that does not publish them, add these commands to its session startup after the display is ready, including only the variables your session sets.
+  If `uclip doctor` works but the service cannot reach your display, check `systemctl --user show-environment` for `DISPLAY`, `WAYLAND_DISPLAY` and `XAUTHORITY`. If your window manager does not publish them or supports neither startup mechanism, run these commands after the display is ready and add them to your session startup. Include only the variables your session sets.
 
   ```bash
   systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY

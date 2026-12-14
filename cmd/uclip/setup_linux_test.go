@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -62,10 +63,50 @@ func TestSetupUsesCurrentGraphicalSession(t *testing.T) {
 			t.Errorf("unit pins %s to the setup session:\n%s", key, unit)
 		}
 	}
-	for _, want := range []string{unitArg("TS_SOCKET=" + os.Getenv("TS_SOCKET")), unitArg("XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME")), "WantedBy=default.target graphical-session.target"} {
+	for _, want := range []string{
+		unitArg("TS_SOCKET=" + os.Getenv("TS_SOCKET")),
+		unitArg("XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME")),
+		"Type=notify", "After=graphical-session.target", "PartOf=graphical-session.target",
+		"WantedBy=graphical-session.target",
+	} {
 		if !strings.Contains(string(unit), want) {
 			t.Errorf("missing %q in unit:\n%s", want, unit)
 		}
+	}
+	entry, err := os.ReadFile(filepath.Join(home, "config/autostart/uclip-session.desktop"))
+	if err != nil || !strings.Contains(string(entry), "restart uclip.service") || !strings.Contains(string(entry), "is-enabled") {
+		t.Fatalf("missing session startup fallback: %s (%v)", entry, err)
+	}
+	calls, err := os.ReadFile(filepath.Join(home, "calls"))
+	ctl := filepath.Join(home, "bin", "systemctl") + " --user "
+	want := ctl + "daemon-reload\n" + ctl + "reenable --quiet uclip.service\n" + ctl + "restart uclip.service\n"
+	if err != nil || string(calls) != want {
+		t.Fatalf("unexpected service migration: %s (%v)", calls, err)
+	}
+}
+
+func TestNotifyReady(t *testing.T) {
+	t.Setenv("NOTIFY_SOCKET", "")
+	if err := notifyReady(); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(t.TempDir(), "notify")
+	listener, err := net.ListenPacket("unixgram", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	t.Setenv("NOTIFY_SOCKET", socket)
+	if err := notifyReady(); err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var msg [128]byte
+	n, _, err := listener.ReadFrom(msg[:])
+	if err != nil || string(msg[:n]) != "READY=1" {
+		t.Fatalf("notification %q (%v)", msg[:n], err)
 	}
 }
 
@@ -346,7 +387,7 @@ func TestFailedSetupKeepsLegacyUnit(t *testing.T) {
 	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != enable ]\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != reenable ]\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := installUnit("uclip", "[Service]\n", false); err == nil {

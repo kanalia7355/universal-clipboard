@@ -217,6 +217,9 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 		}
 	}
 
+	if err := notifyReady(); err != nil {
+		return fmt.Errorf("signal service readiness: %w", err)
+	}
 	logger.Printf("uclip %s started on %s (%s) mode=%s encrypted=%v",
 		usync.Version, cfg.DeviceName, runtime.GOOS, cfg.Mode, cipher != nil)
 
@@ -225,6 +228,22 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 	}
 	logger.Printf("shutting down cleanly")
 	return nil
+}
+
+// Type=notify makes systemctl wait for the clipboard and local status
+// listener before reporting a successful start to setup or make install.
+func notifyReady() error {
+	socket := os.Getenv("NOTIFY_SOCKET")
+	if runtime.GOOS != "linux" || socket == "" {
+		return nil
+	}
+	conn, err := net.Dial("unixgram", socket)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Write([]byte("READY=1"))
+	return err
 }
 
 // Only acknowledge a duplicate start when the listener is this device's daemon.
