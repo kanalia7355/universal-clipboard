@@ -319,6 +319,9 @@ func runRelay(ctx context.Context, c *cli.Command) error {
 }
 
 func runStatus(_ context.Context, c *cli.Command) error {
+	if !c.Bool("json") {
+		checkDisplayMigration()
+	}
 	port := c.Int("port")
 	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/v1/status", port))
 	if err != nil {
@@ -448,6 +451,7 @@ func runKeygen(context.Context, *cli.Command) error {
 
 func runDoctor(ctx context.Context, _ *cli.Command) error {
 	fmt.Printf("uclip doctor (%s/%s)\n\n", runtime.GOOS, runtime.GOARCH)
+	checkDisplayMigration()
 
 	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {

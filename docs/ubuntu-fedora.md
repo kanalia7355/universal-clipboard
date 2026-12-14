@@ -269,7 +269,7 @@ Run these commands from a terminal inside your graphical desktop session (not ov
 
 UClip starts through `graphical-session.target` on desktops such as GNOME and through XDG autostart on desktops such as Xfce. If either works, you can skip the manual startup script below.
 
-**Upgrading from v0.3.1 or earlier?** Those releases saved display settings that can expire at logout. Run `uclip setup` once with the new binary to replace the old service without pairing your phones again. If setup leaves an enabled but inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to migrate iPhone sync. Add `--wifi` if you use Wi-Fi sync.
+**Upgrading from v0.3.1 or earlier?** Those releases saved display settings that can expire at logout. The new `uclip status` and `uclip doctor` commands flag the old service even if it cannot start. Run `uclip setup` once with the new binary to replace it without pairing your phones again. If setup leaves an enabled but inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to migrate iPhone sync. Add `--wifi` if you use Wi-Fi sync.
 
 ### Window managers without automatic startup
 
@@ -279,6 +279,9 @@ Save this script as `~/.local/bin/uclip-session` (create the directory with `mkd
 
 ```bash
 #!/bin/bash
+if [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} ]]; then
+  exit 0
+fi
 for var in DISPLAY WAYLAND_DISPLAY XAUTHORITY; do
   if [[ -n ${!var:-} ]]; then
     systemctl --user import-environment "$var"
@@ -292,7 +295,7 @@ if systemctl --user is-enabled --quiet uclip.service; then
 fi
 ```
 
-Run `chmod +x ~/.local/bin/uclip-session`. Add the script to your window manager's startup commands after the display is ready. For example, in Sway or i3 add `exec ~/.local/bin/uclip-session` to the config. For `startx`, run the script in `~/.xinitrc` before the final `exec` that starts the window manager.
+Run `chmod +x ~/.local/bin/uclip-session`. Add the script to your window manager's startup commands after the display is ready. For example, in Sway or i3 add `exec ~/.local/bin/uclip-session` to the config. For `startx`, put `~/.local/bin/uclip-session &` in `~/.xinitrc` before the final `exec` so the window manager can start while UClip connects.
 
 If setup failed, run `~/.local/bin/uclip-session` from a desktop terminal now, then rerun `uclip setup` and check `uclip status`.
 

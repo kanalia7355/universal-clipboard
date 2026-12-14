@@ -351,6 +351,29 @@ func runIPhone(ctx context.Context, c *cli.Command) error {
 	return iphone.Run(ctx, id, c.Bool("wifi"), cfg.Port, cfg.MaxPayloadBytes())
 }
 
+// The old executable runs the upgrade, so also check the installed unit
+// from the new CLI, even when the daemon cannot connect to the display.
+func checkDisplayMigration() {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "systemd", "user", "uclip.service"))
+	if err == nil && strings.Contains(string(data), "\nExecStart=:"+unitArg(bin)+" up\n") {
+		warnPinnedDisplay(string(data))
+	}
+}
+
+func warnPinnedDisplay(unit string) {
+	if strings.Contains(unit, `Environment="DISPLAY=`) || strings.Contains(unit, `Environment="WAYLAND_DISPLAY=`) {
+		fmt.Println("Run uclip setup once in your desktop session to update the service's display settings.")
+	}
+}
+
 // Keep paused services stopped and leave other installations alone.
 func restartUpgradedServices(bin string) error {
 	dir, err := os.UserConfigDir()
@@ -369,8 +392,8 @@ func restartUpgradedServices(bin string) error {
 		}
 		content := string(data)
 		if strings.Contains(content, "\nExecStart=:"+unitArg(bin)+" ") {
-			if unit == "uclip.service" && (strings.Contains(content, `Environment="DISPLAY=`) || strings.Contains(content, `Environment="WAYLAND_DISPLAY=`)) {
-				fmt.Println("Run uclip setup once in your desktop session to update the service's display settings.")
+			if unit == "uclip.service" {
+				warnPinnedDisplay(content)
 			}
 			args = append(args, unit)
 		} else if unit == "uclip-iphone.service" {

@@ -137,6 +137,40 @@ func TestUpgradeExplainsPinnedDisplay(t *testing.T) {
 	}
 }
 
+func TestStatusAfterLegacyUpgrade(t *testing.T) {
+	home := setupHome(t)
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "config/systemd/user/uclip.service")
+	for _, tc := range []struct {
+		bin  string
+		json bool
+		want bool
+	}{
+		{bin, false, true},
+		{bin, true, false},
+		{"/other/uclip", false, false},
+	} {
+		unit := "[Service]\nExecStart=:" + unitArg(tc.bin) + " up\nEnvironment=\"DISPLAY=:0\"\n"
+		if err := installFile(path, []byte(unit)); err != nil {
+			t.Fatal(err)
+		}
+		output := captureSetupOutput(t, func() error {
+			// The pinned service may be down. Status must still report that.
+			err := runCLI("status", "--port", "0", "--json="+strconv.FormatBool(tc.json))
+			if err == nil || !strings.Contains(err.Error(), "daemon not reachable") {
+				t.Fatalf("unexpected status result: %v", err)
+			}
+			return nil
+		})
+		if strings.Contains(output, "Run uclip setup once") != tc.want {
+			t.Errorf("unexpected status output for %+v: %q", tc, output)
+		}
+	}
+}
+
 func TestSessionAutostartRespectsDisabledService(t *testing.T) {
 	home := setupHome(t)
 	if err := runCLI("setup"); err != nil {
