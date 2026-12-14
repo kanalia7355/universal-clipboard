@@ -39,7 +39,9 @@ export PATH="$HOME/.local/bin:$PATH"
 uclip status
 ```
 
-`make install` runs setup automatically. Use your custom `BINDIR` in the export if you set one. Pass `SETUP_FLAGS="--iphone --wifi"` or `SETUP_FLAGS="--android --wifi"` to include phone setup.
+`make install` runs setup automatically. Pass `SETUP_FLAGS="--iphone --wifi"` or `SETUP_FLAGS="--android --wifi"` to include phone setup.
+
+If new terminals don't find `uclip`, add the source install's `export PATH="$HOME/.local/bin:$PATH"` line to `~/.bashrc` for Bash or `~/.zshrc` for Zsh. Use your custom `BINDIR` in place of `~/.local/bin` if you set one.
 
 ## Setup
 

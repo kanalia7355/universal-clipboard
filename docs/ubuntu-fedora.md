@@ -139,14 +139,19 @@ If your network interface is assigned to a stricter zone (such as `public` or Fe
 firewall-cmd --get-active-zones
 ```
 
-Then allow the services you need on that zone (replace `<zone>` with the zone name reported above):
+Run only the rules you need. Replace each placeholder with the zone for the indicated interface. A zone rule affects **every interface in that zone**.
+
+For desktop sync, [set up Tailscale](#desktop-sync-and-self-hosted-relay) first and check the zone for `tailscale0`. Skip the TCP rule if that zone already allows traffic. If the zone blocks TCP 8377 and also contains other interfaces, give `tailscale0` a dedicated zone before opening the port.
 
 ```bash
 # iPhone Wi-Fi discovery (Bonjour / mDNS)
-sudo firewall-cmd --permanent --zone=<zone> --add-service=mdns
+sudo firewall-cmd --permanent --zone="<lan-zone>" --add-service=mdns
 
-# Desktop sync or hosting a UClip relay on TCP 8377
-sudo firewall-cmd --permanent --zone=<zone> --add-port=8377/tcp
+# Desktop sync over Tailscale, only in a dedicated zone for tailscale0
+sudo firewall-cmd --permanent --zone="<tailscale-zone>" --add-port=8377/tcp
+
+# Only if hosting a relay, in the zone that should accept relay clients
+sudo firewall-cmd --permanent --zone="<relay-zone>" --add-port=8377/tcp
 
 sudo firewall-cmd --reload
 ```
