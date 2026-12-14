@@ -20,13 +20,28 @@ UClip requires Go 1.26 or newer. Install the prerequisites for your platform fir
 | Linux and Android | USB device permissions and Android 10 or newer. On Arch Linux or Omarchy, run `sudo pacman -S --needed go android-udev`. |
 | macOS | Xcode Command Line Tools. |
 
-Then install UClip with Go and add Go's binary directory to your `PATH`. It defaults to `~/go/bin`.
+Using Ubuntu or Fedora? See the [Ubuntu and Fedora guide](docs/ubuntu-fedora.md) for `apt`/`dnf` prerequisites, Go toolchain setup, Android udev rules, GNOME/Wayland notes, and firewall configuration.
+
+Install UClip and add Go's default binary directory to your `PATH`. Add the export to your Bash or Zsh configuration for future terminals.
 
 ```bash
 go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
+export PATH="$HOME/go/bin:$PATH"
 ```
 
-From a local checkout, `make install` builds UClip, installs it to `~/.local/bin` by default or to `BINDIR`, and runs setup. Pass `SETUP_FLAGS="--iphone --wifi"` or `SETUP_FLAGS="--android --wifi"` to include phone setup.
+To build from source, install Go, Git and Make first. On Arch or Omarchy, use `sudo pacman -S --needed go git make`. In a desktop terminal, run the following commands.
+
+```bash
+git clone https://github.com/narasaka/universal-clipboard.git
+cd universal-clipboard
+make install
+export PATH="$HOME/.local/bin:$PATH"
+uclip status
+```
+
+`make install` runs setup automatically. Pass `SETUP_FLAGS="--iphone --wifi"` or `SETUP_FLAGS="--android --wifi"` to include phone setup.
+
+If new terminals don't find `uclip`, add the source install's `export PATH="$HOME/.local/bin:$PATH"` line to `~/.bashrc` for Bash or `~/.zshrc` for Zsh. Use your custom `BINDIR` in place of `~/.local/bin` if you set one.
 
 ## Setup
 
@@ -77,6 +92,10 @@ uclip status
 
 Setup installs and starts a systemd user service on Linux or a LaunchAgent on macOS. Either phone setup above includes desktop sync.
 
+On Linux, run setup in your desktop session. **Upgrading from v0.3.1 or earlier?** After `uclip upgrade` installs a newer release, run `uclip setup` once to replace the old service. This keeps your saved phone pairings.
+
+If setup says it left an inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to move iPhone sync into the desktop service. Add `--wifi` if you use Wi-Fi sync.
+
 #### Optional encrypted relay
 
 Run a relay on a Linux server with `uclip setup --relay :8377`. Generate a shared secret once with `uclip keygen`. Add the secret and relay URL to `~/.config/uclip/config.json` on each desktop, then rerun `uclip setup`:
@@ -110,6 +129,7 @@ On Linux, follow live logs with `journalctl --user -u uclip -f` and check servic
 
 ## Troubleshooting
 
+- **Linux setup fails or sync is off after login.** If `uclip doctor` works in a terminal but the service cannot reach the display or never starts, check the [session startup instructions](docs/ubuntu-fedora.md#session-startup). These also apply to Arch and custom window managers.
 - **Command not found.** Add `~/go/bin` to your `PATH` when installing with `go install`, or add `~/.local/bin` or your `BINDIR` when installing with `make install`. If you use mise shims, run `mise reshim`.
 - **Waiting for a paired phone.** Unlock the phone and check the USB data cable and USB permissions. For Wi-Fi, keep both devices on the same network. iPhone Wi-Fi requires Bonjour discovery. Android Wi-Fi requires running `uclip stop`, reconnecting USB, and rerunning `uclip setup --android --wifi` after a phone reboot.
 - **Missed copy.** Phone sync transfers new plain text only, and does not sync text copied while the phone is disconnected. On Android, phone sync transfers text up to 256 KiB and skips items that Android apps mark sensitive.

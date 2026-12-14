@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -39,6 +41,203 @@ func setupHome(t *testing.T) string {
 		}
 	}
 	return home
+}
+
+func TestSetupUsesCurrentGraphicalSession(t *testing.T) {
+	home := setupHome(t)
+	t.Setenv("DISPLAY", ":1")
+	t.Setenv("XAUTHORITY", filepath.Join(home, ".mutter-Xwaylandauth.temporary"))
+	t.Setenv("TS_SOCKET", filepath.Join(home, "tailscale.sock"))
+	path := filepath.Join(home, "config/systemd/user/uclip.service")
+	if err := installFile(path, []byte("[Service]\nEnvironment=XAUTHORITY=/old/login\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCLI("setup"); err != nil {
+		t.Fatal(err)
+	}
+	unit, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"} {
+		if strings.Contains(string(unit), key+"=") {
+			t.Errorf("unit pins %s to the setup session:\n%s", key, unit)
+		}
+	}
+	for _, want := range []string{
+		unitArg("TS_SOCKET=" + os.Getenv("TS_SOCKET")),
+		unitArg("XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME")),
+		"Type=notify", "After=graphical-session.target", "PartOf=graphical-session.target",
+		"WantedBy=graphical-session.target", "StartLimitIntervalSec=30s", "StartLimitBurst=8",
+	} {
+		if !strings.Contains(string(unit), want) {
+			t.Errorf("missing %q in unit:\n%s", want, unit)
+		}
+	}
+	calls, err := os.ReadFile(filepath.Join(home, "calls"))
+	ctl := filepath.Join(home, "bin", "systemctl") + " --user "
+	want := ctl + "daemon-reload\n" +
+		ctl + "reenable --quiet uclip.service\n" +
+		ctl + "restart uclip.service\n" +
+		ctl + "is-active --quiet graphical-session.target\n"
+	if err != nil || string(calls) != want {
+		t.Fatalf("unexpected service migration: %s (%v)", calls, err)
+	}
+}
+
+func captureSetupOutput(t *testing.T, run func() error) string {
+	t.Helper()
+	out, err := os.CreateTemp(t.TempDir(), "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	old := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = old }()
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestSetupExplainsSessionStartup(t *testing.T) {
+	home := setupHome(t)
+	const stub = `#!/bin/sh
+if [ "$*" = "--user is-active --quiet graphical-session.target" ]; then exit "$TARGET_STATUS"; fi
+`
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte(stub), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for status, wantHint := range map[string]bool{"0": false, "3": true} {
+		t.Setenv("TARGET_STATUS", status)
+		output := captureSetupOutput(t, func() error { return runCLI("setup") })
+		if strings.Contains(output, sessionStartupURL) != wantHint || strings.Contains(output, "starts automatically") {
+			t.Fatalf("unexpected startup advice for target status %s: %s", status, output)
+		}
+	}
+}
+
+func TestUpgradeExplainsPinnedDisplay(t *testing.T) {
+	home := setupHome(t)
+	path := filepath.Join(home, "config/systemd/user/uclip.service")
+	for env, wantHint := range map[string]bool{"DISPLAY=:0": true, "WAYLAND_DISPLAY=wayland-1": true, "TS_SOCKET=/tmp/ts": false} {
+		unit := "[Service]\nExecStart=:\"/bin/uclip\" up\nEnvironment=" + unitArg(env) + "\n"
+		if err := installFile(path, []byte(unit)); err != nil {
+			t.Fatal(err)
+		}
+		output := captureSetupOutput(t, func() error { return restartUpgradedServices("/bin/uclip") })
+		if strings.Contains(output, "Run uclip setup once") != wantHint {
+			t.Fatalf("unexpected upgrade advice for %s: %s", env, output)
+		}
+	}
+}
+
+func TestDiagnosticsAfterLegacyUpgrade(t *testing.T) {
+	home := setupHome(t)
+	t.Setenv("TS_SOCKET", filepath.Join(home, "absent"))
+	openClipboard = func(clipboard.Options) (clipboard.Backend, error) { return nil, os.ErrNotExist }
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "config/systemd/user/uclip.service")
+	for _, tc := range []struct {
+		bin      string
+		args     []string
+		wantErr  string
+		wantHint bool
+	}{
+		{bin, []string{"status", "--port", "0"}, "daemon not reachable", true},
+		{bin, []string{"status", "--port", "0", "--json"}, "daemon not reachable", false},
+		{"/other/uclip", []string{"status", "--port", "0"}, "daemon not reachable", false},
+		{bin, []string{"doctor"}, "", true},
+		{bin, []string{"up"}, "init clipboard backend", true},
+		{bin, []string{"up", "--port", "12345"}, "init clipboard backend", false},
+	} {
+		unit := "[Service]\nExecStart=:" + unitArg(tc.bin) + " up\nEnvironment=\"DISPLAY=:0\"\n"
+		if err := installFile(path, []byte(unit)); err != nil {
+			t.Fatal(err)
+		}
+		output := captureSetupOutput(t, func() error {
+			err := runCLI(tc.args...)
+			if tc.wantErr == "" {
+				return err
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("unexpected result for %v: %v", tc.args, err)
+			}
+			return nil
+		})
+		if strings.Contains(output, "Run uclip setup once") != tc.wantHint {
+			t.Errorf("unexpected output for %+v: %q", tc, output)
+		}
+	}
+}
+
+func TestSessionAutostartRespectsDisabledService(t *testing.T) {
+	home := setupHome(t)
+	if err := runCLI("setup"); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := os.ReadFile(filepath.Join(home, "config/autostart/uclip-session.desktop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, command, ok := strings.Cut(string(entry), "Exec=sh -c ")
+	if !ok {
+		t.Fatalf("missing autostart command: %s", entry)
+	}
+	line, _, _ := strings.Cut(command, "\n")
+	script, err := strconv.Unquote(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stub = `#!/bin/sh
+case "$*" in
+  "--user is-enabled --quiet uclip.service") exit "$ENABLED_STATUS" ;;
+  "--user --no-block restart uclip.service") test "$ENABLED_STATUS" = 0 && echo restarted ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte(stub), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for status, want := range map[string]string{"1": "", "0": "restarted\n"} {
+		t.Setenv("ENABLED_STATUS", status)
+		if got, err := exec.Command("/bin/sh", "-c", script).CombinedOutput(); err != nil || string(got) != want {
+			t.Fatalf("is-enabled exit %s: got %q (%v), want %q", status, got, err, want)
+		}
+	}
+}
+
+func TestNotifyReady(t *testing.T) {
+	t.Setenv("NOTIFY_SOCKET", "")
+	if err := notifyReady(); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(t.TempDir(), "notify")
+	listener, err := net.ListenPacket("unixgram", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	t.Setenv("NOTIFY_SOCKET", socket)
+	if err := notifyReady(); err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var msg [128]byte
+	n, _, err := listener.ReadFrom(msg[:])
+	if err != nil || string(msg[:n]) != "READY=1" {
+		t.Fatalf("notification %q (%v)", msg[:n], err)
+	}
 }
 
 func TestSetupIPhone(t *testing.T) {
@@ -318,7 +517,7 @@ func TestFailedSetupKeepsLegacyUnit(t *testing.T) {
 	if err := installFile(pairingPath(), []byte("saved\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != enable ]\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(home, "bin", "systemctl"), []byte("#!/bin/sh\n[ \"$2\" != reenable ]\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := installUnit("uclip", "[Service]\n", false); err == nil {
@@ -530,7 +729,8 @@ fi
 	if _, err := os.Stat(target); err != nil {
 		t.Fatal(err)
 	}
-	if calls, err := os.ReadFile(filepath.Join(home, "calls")); err != nil || !strings.HasSuffix(string(calls), "--user daemon-reload\n--user restart uclip.service\n") {
+	calls, err := os.ReadFile(filepath.Join(home, "calls"))
+	if err != nil || !strings.Contains(string(calls), "--user daemon-reload\n--user restart uclip.service\n") {
 		t.Fatalf("replacement service not started: %s (%v)", calls, err)
 	}
 }
