@@ -108,6 +108,9 @@ func usePhoneBridges(c *cli.Command) bool {
 var openClipboard = clipboard.New
 
 func runDaemon(ctx context.Context, c *cli.Command) error {
+	if c.NumFlags() == 0 && migrateOnServiceStart() {
+		return nil
+	}
 	cfg, err := config.Load(c.String("config"))
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)

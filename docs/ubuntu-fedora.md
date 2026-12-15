@@ -278,7 +278,11 @@ Run these commands from a terminal inside your graphical desktop session (not ov
 
 UClip starts through `graphical-session.target` on desktops such as GNOME and through XDG autostart on desktops such as Xfce. If either works, you can skip the manual startup script below.
 
-**Upgrading from v0.3.1 or earlier?** Those releases saved display settings that can expire at logout. The new `uclip status` and `uclip doctor` commands flag the old service even if it cannot start. Run `uclip setup` once with the new binary to replace it without pairing your phones again. If setup leaves an enabled but inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to migrate iPhone sync. Add `--wifi` if you use Wi-Fi sync.
+**Upgrading an older Linux service?** Run `uclip upgrade`. Services installed by v0.2.1 through v0.3.1 saved display settings that expire at logout. UClip updates the generated service automatically and keeps your configuration and phone pairings. A stopped service stays stopped. Older updaters leave the migration to the next service start.
+
+The v0.3.2 updater may still print a one-time setup instruction. Give the service a few seconds to restart, then run `uclip status`. If it reports a running service without that instruction, you're done. If you paused sync, run `uclip start` when you want to resume. If the instruction persists, check for custom changes in `~/.config/systemd/user/uclip.service` before running `uclip setup` to regenerate it.
+
+If setup leaves an enabled but inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to migrate iPhone sync. Add `--wifi` if you use Wi-Fi sync.
 
 ### Window managers without automatic startup
 
