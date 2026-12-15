@@ -92,7 +92,7 @@ uclip status
 
 Setup installs and starts a systemd user service on Linux or a LaunchAgent on macOS. Either phone setup above includes desktop sync.
 
-On Linux, run setup in your desktop session. **Upgrading from v0.3.1 or earlier?** After `uclip upgrade` installs a newer release, run `uclip setup` once to replace the old service. This keeps your saved phone pairings.
+On Linux, run initial setup in your desktop session. For updates, run `uclip upgrade`. UClip automatically updates older desktop services that saved display settings at login. Your configuration and phone pairings stay in place. See [Linux upgrade details](docs/ubuntu-fedora.md#session-startup) if the old updater asks you to run setup again.
 
 If setup says it left an inactive `uclip-iphone.service` in place, run `uclip setup --iphone --reuse` to move iPhone sync into the desktop service. Add `--wifi` if you use Wi-Fi sync.
 

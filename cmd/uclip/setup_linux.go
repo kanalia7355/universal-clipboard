@@ -106,26 +106,7 @@ WantedBy=default.target
 	if _, err := loadAndroidPairing(); err == nil {
 		env += unitEnv("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT")
 	}
-	// default.target also starts for SSH and lingering users, before any
-	// display exists. Tie the service to the graphical login instead.
-	unit := `[Unit]
-Description=UClip desktop clipboard sync
-After=graphical-session.target
-PartOf=graphical-session.target
-StartLimitIntervalSec=30s
-StartLimitBurst=8
-
-[Service]
-Type=notify
-ExecStart=:` + unitArg(bin) + ` up
-Restart=always
-RestartSec=3
-TimeoutStopSec=8
-` + env + `
-[Install]
-WantedBy=graphical-session.target
-`
-	if err := installUnit("uclip", unit, useIPhone); err != nil {
+	if err := installUnit("uclip", desktopUnit(bin, env), useIPhone); err != nil {
 		return err
 	}
 	warnSharedPairing()
@@ -162,6 +143,28 @@ WantedBy=graphical-session.target
 	}
 	setupComplete(message, "Status  uclip status", "Logs    journalctl --user -u uclip -f")
 	return nil
+}
+
+func desktopUnit(bin, env string) string {
+	// default.target also starts for SSH and lingering users, before any
+	// display exists. Tie the service to the graphical login instead.
+	return `[Unit]
+Description=UClip desktop clipboard sync
+After=graphical-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=30s
+StartLimitBurst=8
+
+[Service]
+Type=notify
+ExecStart=:` + unitArg(bin) + ` up
+Restart=always
+RestartSec=3
+TimeoutStopSec=8
+` + env + `
+[Install]
+WantedBy=graphical-session.target
+`
 }
 
 // Quote each systemd value and escape specifiers. ExecStart uses the ':'
@@ -226,6 +229,12 @@ func manageService(action string) error {
 	return runCommand("systemctl", args...)
 }
 
+const sessionAutostart = `[Desktop Entry]
+Type=Application
+Name=UClip
+Exec=sh -c "if systemctl --user is-enabled --quiet uclip.service; then systemctl --user --no-block restart uclip.service; fi"
+`
+
 func installUnit(name, content string, explicitIPhone bool) error {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -241,12 +250,7 @@ func installUnit(name, content string, explicitIPhone bool) error {
 		// without graphical-session.target. Restart even on the way back
 		// to GNOME if the user manager kept the old X11 process alive.
 		enable = "reenable"
-		const entry = `[Desktop Entry]
-Type=Application
-Name=UClip
-Exec=sh -c "if systemctl --user is-enabled --quiet uclip.service; then systemctl --user --no-block restart uclip.service; fi"
-`
-		if err := installFile(filepath.Join(dir, "autostart", "uclip-session.desktop"), []byte(entry)); err != nil {
+		if err := installFile(filepath.Join(dir, "autostart", "uclip-session.desktop"), []byte(sessionAutostart)); err != nil {
 			return err
 		}
 	}
@@ -364,6 +368,10 @@ func checkDisplayMigration() {
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "systemd", "user", "uclip.service"))
 	if err == nil && strings.Contains(string(data), "\nExecStart=:"+unitArg(bin)+" up\n") {
+		if migratedDesktopUnit(bin, string(data)) != "" {
+			fmt.Println("UClip updates the old display settings at service startup. If sync is paused, run uclip start. If the update fails, run uclip setup in your desktop session.")
+			return
+		}
 		warnPinnedDisplay(string(data))
 	}
 }
@@ -393,7 +401,13 @@ func restartUpgradedServices(bin string) error {
 		content := string(data)
 		if strings.Contains(content, "\nExecStart=:"+unitArg(bin)+" ") {
 			if unit == "uclip.service" {
-				warnPinnedDisplay(content)
+				migrated, err := migrateDesktopUnit(dir, bin, content, false)
+				if err != nil {
+					return fmt.Errorf("update desktop service: %w", err)
+				}
+				if !migrated {
+					warnPinnedDisplay(content)
+				}
 			}
 			args = append(args, unit)
 		} else if unit == "uclip-iphone.service" {
