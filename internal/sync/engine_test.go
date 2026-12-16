@@ -277,3 +277,73 @@ func TestClipboardReadDuringRemoteWritePreservesUnseenLocalCopy(t *testing.T) {
 		t.Errorf("published %q, want first, second and newest", sent)
 	}
 }
+
+func TestQueuedLocalCopyCannotReplaceNewerReadback(t *testing.T) {
+	ctx := t.Context()
+	backend := &writeBackend{mockBackend: newMockBackend("test")}
+	engine := NewEngine(config.Default(), backend, nil)
+	var sent recordedCopies
+	engine.AddTransport(&sent)
+	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+		if err := backend.mockBackend.Write(ctx, item); err != nil {
+			return err
+		}
+		<-backend.ch
+		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
+		engine.handleLocalEvent(ctx, <-backend.ch)
+		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("queued")})
+		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("newest")})
+		return nil
+	}
+	remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}
+	if ok, err := engine.HandleRemoteItem(ctx, remote, false); !ok || err != nil {
+		t.Fatalf("remote write returned %v, %v", ok, err)
+	}
+	engine.handleLocalEvent(ctx, <-backend.ch)
+	if got := engine.Latest(); got == nil || string(got.Data) != "newest" {
+		t.Errorf("latest = %v, want newest", got)
+	}
+	if len(sent) != 2 || sent[0] != "first" || sent[1] != "newest" {
+		t.Errorf("published %q, want first and newest", sent)
+	}
+}
+
+func TestRemoteFileReadback(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		filename  string
+		wantLocal bool
+	}{
+		{"sanitized name", "r_sum_.pdf", false},
+		{"existing cache entry", "r_sum_-12345.pdf", false},
+		{"different file with identical bytes", "another.pdf", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+
+			ctx := t.Context()
+			backend := &writeBackend{mockBackend: newMockBackend("test")}
+			engine := NewEngine(config.Default(), backend, nil)
+			var sent recordedCopies
+			engine.AddTransport(&sent)
+			backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+				backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("local")})
+				engine.handleLocalEvent(ctx, <-backend.ch)
+				saved := *item
+				saved.Filename = tc.filename
+				return backend.mockBackend.Write(ctx, &saved)
+			}
+			remote := &protocol.ClipboardItem{Kind: protocol.KindFile, Filename: "résumé.pdf", Data: []byte("pdf")}
+			if ok, err := engine.HandleRemoteItem(ctx, remote, false); !ok || err != nil {
+				t.Fatalf("remote write returned %v, %v", ok, err)
+			}
+			engine.handleLocalEvent(ctx, <-backend.ch)
+			if tc.wantLocal {
+				if len(sent) != 2 || sent[1] != "pdf" || engine.Latest().Filename != tc.filename {
+					t.Errorf("missing local file %q, published %q", tc.filename, sent)
+				}
+			} else if len(sent) != 1 || sent[0] != "local" {
+				t.Errorf("published %q, want only the local copy", sent)
+			}
+		})
+	}
+}

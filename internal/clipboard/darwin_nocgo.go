@@ -401,7 +401,7 @@ func (b *darwinNoCgoBackend) Watch(ctx context.Context) (<-chan ChangeEvent, err
 					continue
 				}
 				select {
-				case ch <- ChangeEvent{Item: item}:
+				case ch <- NewChangeEvent(item):
 				default:
 				}
 			}

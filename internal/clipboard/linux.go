@@ -212,7 +212,7 @@ func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
 			item.Hash = protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
 			if item.Hash != last {
 				select {
-				case ch <- ChangeEvent{Item: item}:
+				case ch <- NewChangeEvent(item):
 					last = item.Hash
 				case <-ctx.Done():
 					return

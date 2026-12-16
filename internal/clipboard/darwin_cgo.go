@@ -162,7 +162,7 @@ func (b *darwinBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
 					continue
 				}
 				select {
-				case ch <- ChangeEvent{Item: item}:
+				case ch <- NewChangeEvent(item):
 				default:
 				}
 			}

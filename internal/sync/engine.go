@@ -29,6 +29,7 @@ type Engine struct {
 	remoteWrite       chan struct{}
 	mu                sync.RWMutex
 	pending           *pendingWrite
+	lastReadback      uint64
 	transports        []Transport
 	subscribers       map[chan *protocol.ClipboardItem]struct{}
 	latest            *protocol.ClipboardItem
@@ -42,9 +43,9 @@ type Engine struct {
 }
 
 type pendingWrite struct {
-	remote *protocol.ClipboardItem
-	echoed bool
-	local  *protocol.ClipboardItem
+	remote   *protocol.ClipboardItem
+	echoHash string
+	local    *protocol.ClipboardItem
 }
 
 // EngineStats tracks runtime metrics for `uclip status`.
@@ -183,17 +184,21 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 	e.finalizeLocal(item)
 
 	e.mu.Lock()
+	if ev.Sequence != 0 && ev.Sequence <= e.lastReadback {
+		e.mu.Unlock()
+		return
+	}
 	// 1. Suppress echo of an item we just applied from a remote peer.
 	if p := e.pending; p != nil {
-		if item.Hash == p.remote.Hash {
-			p.echoed = true
+		if p.matches(item) {
+			p.echoHash = item.Hash
 			p.local = nil
 			e.stats.SuppressedEchoes++
 			e.mu.Unlock()
 			return
 		}
-		if p.echoed {
-			e.lastLocalHash = p.remote.Hash
+		if p.echoHash != "" {
+			e.lastLocalHash = p.echoHash
 			e.lastAppliedHash = ""
 			e.lastWasContinuity = false
 			e.pending = nil
@@ -350,23 +355,42 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	return true, nil, nil
 }
 
+func (p *pendingWrite) matches(current *protocol.ClipboardItem) bool {
+	if current.Hash == p.remote.Hash {
+		return true
+	}
+	if runtime.GOOS == "windows" && p.remote.Kind == protocol.KindText && current.Kind == protocol.KindText {
+		return bytes.Equal(current.Data, bytes.ReplaceAll(p.remote.Data, []byte("\r\n"), []byte("\n")))
+	}
+	if p.remote.Kind != protocol.KindFile || !bytes.Equal(current.Data, p.remote.Data) {
+		return false
+	}
+	if current.Kind == protocol.KindImage {
+		return clipboard.IsDirectImageExt(p.remote.Filename)
+	}
+	return current.Kind == protocol.KindFile && clipboard.MatchesReceivedFilename(p.remote.Filename, current.Filename)
+}
+
 func (e *Engine) reconcileClipboard(ctx context.Context, p *pendingWrite, observed *protocol.ClipboardItem) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	for observed != nil && ctx.Err() == nil {
+		sequence := clipboard.LatestSequence()
 		current, err := e.backend.Read(ctx)
 		if err != nil || current == nil || len(current.Data) == 0 {
 			return
 		}
-		if runtime.GOOS == "windows" && p.remote.Kind == protocol.KindText && current.Kind == protocol.KindText &&
-			bytes.Equal(current.Data, bytes.ReplaceAll(p.remote.Data, []byte("\r\n"), []byte("\n"))) {
-			current = nil
-		} else {
-			e.finalizeLocal(current)
-		}
+		e.finalizeLocal(current)
+		own := p.matches(current)
 		e.mu.Lock()
 		if p.local == observed {
-			p.local = current
+			e.lastReadback = sequence
+			if own {
+				p.echoHash = current.Hash
+				p.local = nil
+			} else {
+				p.local = current
+			}
 			e.mu.Unlock()
 			return
 		}
@@ -395,14 +419,17 @@ func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, appli
 		e.recordLocalLocked(p.local)
 		return p.local
 	}
-	e.recordRemoteLocked(item)
+	e.recordRemoteLocked(item, p.echoHash)
 	return nil
 }
 
-func (e *Engine) recordRemoteLocked(item *protocol.ClipboardItem) {
+func (e *Engine) recordRemoteLocked(item *protocol.ClipboardItem, echoHash string) {
 	e.lastAppliedHash = item.Hash
 	e.lastAppliedAt = time.Now()
 	e.lastLocalHash = item.Hash
+	if echoHash != "" {
+		e.lastLocalHash = echoHash
+	}
 	e.lastWasContinuity = false
 	e.latest = item
 	e.notifySubscribersLocked(item)

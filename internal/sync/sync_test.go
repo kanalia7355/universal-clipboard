@@ -80,7 +80,7 @@ func (m *mockBackend) SimulateUserCopy(item *protocol.ClipboardItem) {
 	cp.Data = append([]byte(nil), item.Data...)
 	m.current = &cp
 	m.mu.Unlock()
-	m.ch <- clipboard.ChangeEvent{Item: &cp}
+	m.ch <- clipboard.NewChangeEvent(&cp)
 }
 
 func (m *mockBackend) WriteCount() int {

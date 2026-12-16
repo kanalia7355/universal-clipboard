@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/narasaka/universal-clipboard/internal/protocol"
@@ -29,7 +30,18 @@ type Options struct {
 // ChangeEvent notifies the sync engine when the local clipboard changed.
 type ChangeEvent struct {
 	// Item may be pre-populated by polling backends (e.g. macOS) or nil for trigger-only backends (Wayland).
-	Item *protocol.ClipboardItem
+	Item     *protocol.ClipboardItem
+	Sequence uint64
+}
+
+var changeSequence atomic.Uint64
+
+func NewChangeEvent(item *protocol.ClipboardItem) ChangeEvent {
+	return ChangeEvent{Item: item, Sequence: changeSequence.Add(1)}
+}
+
+func LatestSequence() uint64 {
+	return changeSequence.Load()
 }
 
 // Backend abstracts OS clipboard read/write/watch operations.
@@ -65,6 +77,20 @@ func SanitizeFilename(name string) string {
 		return "clipboard-file"
 	}
 	return out
+}
+
+func MatchesReceivedFilename(name, saved string) bool {
+	safe := SanitizeFilename(name)
+	if saved == safe {
+		return true
+	}
+	ext := filepath.Ext(safe)
+	suffix, ok := strings.CutPrefix(saved, strings.TrimSuffix(safe, ext)+"-")
+	if !ok {
+		return false
+	}
+	n, ok := strings.CutSuffix(suffix, ext)
+	return ok && len(n) > 0 && len(n) <= 5 && strings.Trim(n, "0123456789") == ""
 }
 
 // SaveReceivedFile writes an incoming clipboard file to cacheDir and prunes stale files.
