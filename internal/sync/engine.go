@@ -29,7 +29,7 @@ type Engine struct {
 	remoteWrite       chan struct{}
 	mu                sync.RWMutex
 	pending           *pendingWrite
-	lastReadback      uint64
+	lastSequence      uint64
 	transports        []Transport
 	subscribers       map[chan *protocol.ClipboardItem]struct{}
 	latest            *protocol.ClipboardItem
@@ -188,7 +188,7 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 	e.finalizeLocal(item)
 
 	e.mu.Lock()
-	if ev.Sequence != 0 && ev.Sequence <= e.lastReadback {
+	if !e.acceptSnapshotLocked(ev.Sequence) {
 		e.mu.Unlock()
 		return
 	}
@@ -347,15 +347,16 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	e.pending = p
 	e.mu.Unlock()
 
-	defer func() { local = e.finishRemoteWrite(item, previous, applied) }()
+	var readback clipboard.ChangeEvent
+	defer func() { local = e.finishRemoteWrite(item, previous, applied, readback) }()
 	if err := e.backend.Write(ctx, item); err != nil {
 		return false, nil, err
 	}
 	e.mu.RLock()
-	observed := p.local
+	needsReadback := p.local != nil
 	e.mu.RUnlock()
-	if observed != nil {
-		e.reconcileClipboard(ctx, p, observed)
+	if needsReadback {
+		readback = e.readClipboard(ctx)
 	}
 	return true, nil, nil
 }
@@ -382,35 +383,29 @@ func (p *pendingWrite) matches(current *protocol.ClipboardItem) bool {
 	return current.Filename == clipboard.SanitizeFilename(p.remote.Filename)
 }
 
-func (e *Engine) reconcileClipboard(ctx context.Context, p *pendingWrite, observed *protocol.ClipboardItem) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	for observed != nil && ctx.Err() == nil {
-		ev, err := e.backend.Capture(ctx, e.backend.Read)
-		current := ev.Item
-		if err != nil || current == nil || len(current.Data) == 0 {
-			return
-		}
-		e.finalizeLocal(current)
-		own := p.matches(current)
-		e.mu.Lock()
-		if p.local == observed {
-			e.lastReadback = ev.Sequence
-			if own {
-				p.echoHash = current.Hash
-				p.local = nil
-			} else {
-				p.local = current
-			}
-			e.mu.Unlock()
-			return
-		}
-		observed = p.local
-		e.mu.Unlock()
+func (e *Engine) acceptSnapshotLocked(sequence uint64) bool {
+	if sequence == 0 {
+		return true
 	}
+	if sequence <= e.lastSequence {
+		return false
+	}
+	e.lastSequence = sequence
+	return true
 }
 
-func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, applied bool) *protocol.ClipboardItem {
+func (e *Engine) readClipboard(ctx context.Context) clipboard.ChangeEvent {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	ev, err := e.backend.Capture(ctx, e.backend.Read)
+	if err != nil || ev.Item == nil || len(ev.Item.Data) == 0 {
+		return clipboard.ChangeEvent{}
+	}
+	e.finalizeLocal(ev.Item)
+	return ev
+}
+
+func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, applied bool, readback clipboard.ChangeEvent) *protocol.ClipboardItem {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	p := e.pending
@@ -419,19 +414,27 @@ func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, appli
 		return nil
 	}
 	e.stats.ReceivedCount++
-	if p == nil {
-		return nil
-	}
-	if p.local != nil && p.local.Hash != item.Hash {
-		if e.latest != previous && e.lastLocalHash == p.local.Hash {
+	var local *protocol.ClipboardItem
+	if current := readback.Item; current != nil && e.acceptSnapshotLocked(readback.Sequence) {
+		if p != nil && p.matches(current) {
+			e.recordRemoteLocked(item, current.Hash)
 			return nil
 		}
-		e.lastLocalHash = item.Hash
-		e.recordLocalLocked(p.local)
-		return p.local
+		local = current
+	} else if p == nil {
+		return nil
+	} else if p.local == nil {
+		e.recordRemoteLocked(item, p.echoHash)
+		return nil
+	} else {
+		local = p.local
 	}
-	e.recordRemoteLocked(item, p.echoHash)
-	return nil
+	if e.latest != previous && e.lastLocalHash == local.Hash {
+		return nil
+	}
+	e.lastLocalHash = item.Hash
+	e.recordLocalLocked(local)
+	return local
 }
 
 func (e *Engine) recordRemoteLocked(item *protocol.ClipboardItem, echoHash string) {

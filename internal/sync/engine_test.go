@@ -280,6 +280,43 @@ func TestClipboardReadDuringRemoteWritePreservesUnseenLocalCopy(t *testing.T) {
 	}
 }
 
+func TestQueuedEchoCannotDiscardNewerReadback(t *testing.T) {
+	ctx := t.Context()
+	backend := &writeBackend{mockBackend: newMockBackend("test")}
+	engine := NewEngine(config.Default(), backend, nil)
+	var sent recordedCopies
+	engine.AddTransport(&sent)
+	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
+		engine.handleLocalEvent(ctx, <-backend.ch)
+		if err := backend.mockBackend.Write(ctx, item); err != nil {
+			return err
+		}
+		<-backend.ch
+		echo, err := backend.Capture(ctx, backend.Read)
+		if err != nil {
+			return err
+		}
+		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("newest")})
+		<-backend.ch
+		backend.beforeRead = func() {
+			engine.handleLocalEvent(ctx, echo)
+		}
+		return nil
+	}
+	remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}
+	remote.Finalize("phone", "ios", "iPhone")
+	if ok, err := engine.HandleRemoteItem(ctx, remote, true); !ok || err != nil {
+		t.Fatalf("remote write returned %v, %v", ok, err)
+	}
+	if got := engine.Latest(); got == nil || string(got.Data) != "newest" {
+		t.Errorf("latest = %v, want newest", got)
+	}
+	if len(sent) != 2 || sent[0] != "first" || sent[1] != "newest" {
+		t.Errorf("published %q, want first and newest", sent)
+	}
+}
+
 func TestQueuedLocalCopyCannotReplaceNewerReadback(t *testing.T) {
 	ctx := t.Context()
 	backend := &writeBackend{mockBackend: newMockBackend("test")}
