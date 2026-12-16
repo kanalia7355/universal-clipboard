@@ -4,7 +4,11 @@ Run `npm ci` and `npm run dev` from this directory. Open [localhost:4321/uclip/]
 
 ## Deploy
 
-Sign in to the Aurum Squared Cloudflare account with `npx cf login`. Run `npm run deploy` to build the site and publish it to the `uclip-website` Worker.
+Every push to `main`, including a merged pull request, runs [Deploy website](../.github/workflows/website.yml). GitHub Actions builds the pushed commit and deploys it to the `uclip-website` Worker. Deployments queue so that only one runs at a time.
+
+The `uclip-website` GitHub environment allows deployments from the `main` branch only. It supplies the `CLOUDFLARE_ACCOUNT_ID` variable and the `CLOUDFLARE_API_TOKEN` secret to the deploy step.
+
+For a manual deployment, sign in to the Aurum Squared Cloudflare account with `npx cf login` and run `npm run deploy` from this directory.
 
 The company site redirects [aurumsquared.com/uclip](https://aurumsquared.com/uclip) to the `www` host. Keep the Worker routes limited to `www.aurumsquared.com/uclip` and `www.aurumsquared.com/uclip/*`. The landing page owns both domains.
 
