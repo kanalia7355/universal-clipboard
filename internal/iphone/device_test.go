@@ -42,7 +42,7 @@ func TestUSBSelection(t *testing.T) {
 func TestTrustedUSBSetup(t *testing.T) {
 	// Serve a paired usbmuxd device and its lockdown requests over a private socket.
 	path := filepath.Join(t.TempDir(), "mux")
-	t.Setenv("USBMUXD_SOCKET_ADDRESS", path)
+	t.Setenv("USBMUXD_SOCKET_ADDRESS", "unix://"+path)
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestTrustedUSBSetup(t *testing.T) {
 }
 
 func TestWaitCanceled(t *testing.T) {
-	t.Setenv("USBMUXD_SOCKET_ADDRESS", filepath.Join(t.TempDir(), "absent"))
+	t.Setenv("USBMUXD_SOCKET_ADDRESS", "unix://"+filepath.Join(t.TempDir(), "absent"))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := waitUSB(ctx, ""); !errors.Is(err, context.Canceled) {
@@ -165,7 +165,7 @@ func TestWirelessHeartbeat(t *testing.T) {
 
 func TestCancelStalledUSB(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mux")
-	t.Setenv("USBMUXD_SOCKET_ADDRESS", path)
+	t.Setenv("USBMUXD_SOCKET_ADDRESS", "unix://"+path)
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -221,8 +221,9 @@ func TestServicePortRange(t *testing.T) {
 func TestStalledMuxFallsBackToSavedPair(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	path := filepath.Join(home, "mux")
-	t.Setenv("USBMUXD_SOCKET_ADDRESS", path)
+	t.Setenv("USBMUXD_SOCKET_ADDRESS", "unix://"+path)
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)

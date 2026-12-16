@@ -3,10 +3,14 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 func TestUpgradeKeepsExistingBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake go command is a shell script")
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "uclip")
 	if err := os.WriteFile(bin, []byte("original"), 0755); err != nil {
@@ -50,6 +54,9 @@ esac
 }
 
 func TestServiceExecutableSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require Developer Mode on Windows")
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "uclip")
 	link := filepath.Join(dir, "link")
