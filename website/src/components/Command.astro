@@ -1,0 +1,43 @@
+---
+import Copy from '@lucide/astro/icons/copy';
+import Check from '@lucide/astro/icons/check';
+
+interface Props { command: string }
+const { command } = Astro.props;
+---
+
+<div class="command flex items-center gap-3 rounded-md border border-rule bg-panel py-2 pr-2 pl-4 font-mono text-[13px] leading-5">
+  <span aria-hidden="true" class="text-muted select-none">$</span>
+  <code class="min-w-0 flex-1 wrap-anywhere select-all">{command}</code>
+  <button type="button" class="grid size-8 shrink-0 place-items-center text-muted hover:text-ink" aria-label="Copy command" title="Copy command">
+    <Copy size={16} stroke-width={1.6} />
+    <Check size={16} class="hidden text-signal" />
+  </button>
+  <span class="sr-only" role="status"></span>
+</div>
+
+<script>
+  for (const block of document.querySelectorAll('.command')) {
+    const button = block.querySelector('button')!;
+    const code = block.querySelector('code')!;
+    const status = block.querySelector('[role="status"]')!;
+    let timeout: number;
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(code.textContent!);
+        button.firstElementChild!.classList.add('hidden');
+        button.lastElementChild!.classList.remove('hidden');
+        status.textContent = 'Copied';
+      } catch {
+        window.getSelection()?.selectAllChildren(code);
+        status.textContent = 'Command selected. Copy it manually.';
+      }
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(() => {
+        button.firstElementChild!.classList.remove('hidden');
+        button.lastElementChild!.classList.add('hidden');
+        status.textContent = '';
+      }, 2000);
+    });
+  }
+</script>
