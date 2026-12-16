@@ -51,11 +51,11 @@ func CacheDir() string {
 		return filepath.Join(home, "Library", "Caches", "uclip", "received")
 	}
 	if runtime.GOOS == "windows" {
-		if local, err := os.UserCacheDir(); err == nil {
+		if local, err := os.UserCacheDir(); err == nil && filepath.IsAbs(local) {
 			return filepath.Join(local, "uclip", "received")
 		}
 	}
-	if xdg := os.Getenv("XDG_CACHE_HOME"); xdg != "" {
+	if xdg := os.Getenv("XDG_CACHE_HOME"); xdg != "" && (runtime.GOOS != "windows" || filepath.IsAbs(xdg)) {
 		return filepath.Join(xdg, "uclip", "received")
 	}
 	home, _ := os.UserHomeDir()

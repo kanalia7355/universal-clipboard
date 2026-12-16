@@ -43,7 +43,7 @@ func printVersion(c *cli.Command) {
 func command() *cli.Command {
 	cmd := &cli.Command{
 		Name:    "uclip",
-		Usage:   "Sync your clipboard across Linux, macOS, iPhone and Android",
+		Usage:   "Sync your clipboard across Linux, macOS, Windows, iPhone and Android",
 		Version: usync.Version,
 		Commands: []*cli.Command{
 			{Name: "setup", Usage: "Start sync now and at login", Flags: setupFlags(), Action: runSetup},
@@ -186,7 +186,7 @@ func runDaemon(ctx context.Context, c *cli.Command) error {
 	}
 	if err := mesh.Start(ctx, c.String("listen")); err != nil {
 		var op *net.OpError
-		if errors.Is(err, syscall.EADDRINUSE) && errors.As(err, &op) {
+		if errors.Is(err, errAddrInUse) && errors.As(err, &op) {
 			if addr, ok := op.Addr.(*net.TCPAddr); ok {
 				return handleOccupiedPort(ctx, addr, cfg.DeviceID, c.NumFlags() > 0)
 			}
@@ -268,12 +268,15 @@ func handleOccupiedPort(ctx context.Context, addr *net.TCPAddr, deviceID string,
 	if hasFlags {
 		fmt.Println("  The running daemon's settings are unchanged.")
 	}
-	status := "uclip status"
-	if addr.Port != config.DefaultPort {
-		status += fmt.Sprintf(" --port %d", addr.Port)
-	}
-	fmt.Println("  Check sync with", status)
+	fmt.Println("  Check sync with", statusCommand(addr.Port))
 	return nil
+}
+
+func statusCommand(port int) string {
+	if port != config.DefaultPort {
+		return fmt.Sprintf("uclip status --port %d", port)
+	}
+	return "uclip status"
 }
 
 func daemonHealth(ctx context.Context, address string) protocol.PeerHealth {

@@ -5,6 +5,7 @@ import (
 	"debug/buildinfo"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,6 +93,9 @@ func upgrade(ctx context.Context, bin, current string, check bool) error {
 		return fmt.Errorf("build UClip %s: %w", latest, err)
 	}
 	candidate := filepath.Join(stage, "uclip")
+	if runtime.GOOS == "windows" {
+		candidate += ".exe"
+	}
 	info, err := buildinfo.ReadFile(candidate)
 	if err != nil || info.Path != commandPath || info.Main.Path != modulePath || info.Main.Version != latest {
 		return fmt.Errorf("could not verify the UClip %s build", latest)
@@ -99,7 +103,11 @@ func upgrade(ctx context.Context, bin, current string, check bool) error {
 	if now, err := os.Stat(bin); err != nil || !os.SameFile(original, now) {
 		return errors.New("UClip changed during upgrade. Run uclip version to check the installed release")
 	}
-	if err := os.Rename(candidate, bin); err != nil {
+	replace := os.Rename
+	if runtime.GOOS == "windows" {
+		replace = replaceRunningExecutable
+	}
+	if err := replace(candidate, bin); err != nil {
 		return fmt.Errorf("replace %s: %w", bin, err)
 	}
 	fmt.Printf("Installed UClip %s at %s.\n", latest, bin)
@@ -108,4 +116,51 @@ func upgrade(ctx context.Context, bin, current string, check bool) error {
 		return fmt.Errorf("upgrade installed, but restarting UClip failed: %w", err)
 	}
 	return nil
+}
+
+const oldCopyPrefix = ".uclip-old-"
+const completedUpgradeMarker = ".uclip-upgrade-completed"
+
+func replaceRunningExecutable(candidate, bin string) error {
+	removeOldCopies(bin)
+	stage, err := os.MkdirTemp(filepath.Dir(bin), oldCopyPrefix+"*")
+	if err != nil {
+		return err
+	}
+	old := filepath.Join(stage, filepath.Base(bin))
+	if err := os.Rename(bin, old); err != nil {
+		os.Remove(stage)
+		return err
+	}
+	if err := os.Rename(candidate, bin); err != nil {
+		if os.Rename(old, bin) != nil {
+			return fmt.Errorf("%w. The previous UClip is at %s", err, old)
+		}
+		os.Remove(stage)
+		return err
+	}
+	os.WriteFile(filepath.Join(stage, completedUpgradeMarker), nil, 0644)
+	return nil
+}
+
+func removeOldCopies(bin string) {
+	dir, name := filepath.Split(bin)
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), oldCopyPrefix) {
+			continue
+		}
+		stage := filepath.Join(dir, e.Name())
+		marker := filepath.Join(stage, completedUpgradeMarker)
+		if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(stage, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		remaining, err := os.ReadDir(stage)
+		if err == nil && len(remaining) == 1 && remaining[0].Name() == completedUpgradeMarker && os.Remove(marker) == nil {
+			os.Remove(stage)
+		}
+	}
 }

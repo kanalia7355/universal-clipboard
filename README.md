@@ -2,12 +2,12 @@
 
 # UClip
 
-UClip syncs your system clipboard across Linux, iPhone, Android, and macOS without installing an app on your phone.
+UClip syncs your system clipboard across Linux, iPhone, Android, macOS, and Windows without installing an app on your phone.
 
 Other phone clipboard tools require a companion app or a custom keyboard. UClip does not install an app on iOS or Android. On iPhone, UClip connects to Apple's pasteboard service over `usbmuxd` and a local tunnel. On Android, UClip implements the Android debugging protocol and runs a temporary clipboard helper while the phone is connected. You copy and paste with the native system clipboard over USB or local Wi-Fi. Phone sync needs no cloud account, Mac, or Tailscale.
 
 - Pair both an iPhone and an Android phone to Linux to sync copied text between the two phones.
-- Sync Linux and macOS desktops over Tailscale or a self-hosted encrypted relay.
+- Sync Linux, macOS, and Windows desktops over Tailscale or a self-hosted encrypted relay.
 - On Linux, one `uclip` background service syncs the Wayland or X11 clipboard, including XWayland, and runs both phone bridges.
 
 ## Install
@@ -19,10 +19,20 @@ UClip requires Go 1.26 or newer. Install the prerequisites for your platform fir
 | Linux and iPhone | `usbmuxd` and a graphical session with systemd user services. On Arch Linux or Omarchy, run `sudo pacman -S --needed go usbmuxd`. |
 | Linux and Android | USB device permissions and Android 10 or newer. On Arch Linux or Omarchy, run `sudo pacman -S --needed go android-udev`. |
 | macOS | Xcode Command Line Tools. |
+| Windows | Windows 10 version 1809 or newer. Install Go with `winget install GoLang.Go`. Windows syncs desktop text. |
 
 Using Ubuntu or Fedora? See the [Ubuntu and Fedora guide](docs/ubuntu-fedora.md) for `apt`/`dnf` prerequisites, Go toolchain setup, Android udev rules, GNOME/Wayland notes, and firewall configuration.
 
-Install UClip and add Go's default binary directory to your `PATH`. Add the export to your Bash or Zsh configuration for future terminals.
+In PowerShell, install UClip and add Go's binary directory to the current session.
+
+```powershell
+go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
+$bin = go env GOBIN
+if (-not $bin) { $bin = Join-Path ((go env GOPATH).Split(';')[0]) 'bin' }
+$env:Path = "$bin;$env:Path"
+```
+
+In Bash or Zsh, install UClip and add Go's default binary directory to your `PATH`. Add the export to your shell configuration for future terminals.
 
 ```bash
 go install github.com/narasaka/universal-clipboard/cmd/uclip@latest
@@ -81,7 +91,7 @@ Follow the log with `journalctl --user -u uclip -f` and wait for `android: conne
 - **Android 12 clipboard notice.** On Android 12 or newer, the phone shows a "Shell pasted from your clipboard" notice on each synced copy. To hide it for all apps, open **Settings**, then **Privacy**, and turn off **Show clipboard access**.
 - **Xiaomi, Redmi, and POCO phones.** On HyperOS and MIUI, setup grants shell clipboard permission 10053 so phone copies sync to Linux.
 
-### Linux and macOS desktops
+### Linux, macOS, and Windows desktops
 
 Sign in to Tailscale with the same account on each desktop, then run:
 
@@ -90,7 +100,9 @@ uclip setup
 uclip status
 ```
 
-Setup installs and starts a systemd user service on Linux or a LaunchAgent on macOS. Either phone setup above includes desktop sync.
+Setup installs and starts a systemd user service on Linux, a LaunchAgent on macOS, or a scheduled task on Windows. Either phone setup above includes desktop sync.
+
+On Windows, if setup stops after registering the login task, run `uclip stop` and repeat `uclip setup` from the intended installation and profile. If an interrupted upgrade leaves `uclip.exe` missing, repeat the PowerShell install above and run `uclip setup` again. This works even when the old executable is unavailable.
 
 On Linux, run initial setup in your desktop session. For updates, run `uclip upgrade`. UClip automatically updates older desktop services that saved display settings at login. Your configuration and phone pairings stay in place. See [Linux upgrade details](docs/ubuntu-fedora.md#session-startup) if the old updater asks you to run setup again.
 
@@ -125,7 +137,7 @@ Set `mode` to `"relay"` for relay-only sync, or `"hybrid"` to keep Tailscale dis
 | `uclip doctor` | Check the clipboard backend and Tailscale. |
 | `uclip version` | Print the installed version. |
 
-On Linux, follow live logs with `journalctl --user -u uclip -f` and check service status with `systemctl --user status uclip`. Run `uclip setup --help` to list all setup flags.
+On Linux, follow live logs with `journalctl --user -u uclip -f` and check service status with `systemctl --user status uclip`. On Windows, follow logs with `Get-Content -Wait $env:LOCALAPPDATA\uclip\uclip.log`. Run `uclip setup --help` to list all setup flags.
 
 ## Troubleshooting
 

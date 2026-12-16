@@ -71,3 +71,57 @@ func TestServiceExecutableSymlink(t *testing.T) {
 		t.Fatal("service executable mismatch", err)
 	}
 }
+
+func TestReplaceRunningExecutableKeepsUserFiles(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "uclip.exe")
+	userFiles := []string{"uclip.exe.2026.old", "UCLIP.EXE.77.OLD", ".uclip-old-notes/uclip.txt", ".uclip-old-backup/uclip.exe"}
+	userDirs := []string{"uclip.exe.4120.old", ".uclip-old-empty"}
+	for _, name := range userFiles {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("user"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range userDirs {
+		if err := os.Mkdir(filepath.Join(dir, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, version := range []string{"v1", "v2", "v3"} {
+		if version == "v3" {
+			removeOldCopies(filepath.Join(dir, "uclip-test.exe"))
+		}
+		candidate := filepath.Join(t.TempDir(), "uclip.exe")
+		if err := os.WriteFile(candidate, []byte(version), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if version == "v1" {
+			if err := os.Rename(candidate, bin); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := replaceRunningExecutable(candidate, bin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(bin); err != nil || string(data) != "v3" {
+		t.Fatalf("installed %q, %v", data, err)
+	}
+	for _, name := range append(userFiles, userDirs...) {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("%s was removed", name)
+		}
+	}
+	var old []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if data, err := os.ReadFile(filepath.Join(dir, e.Name(), "uclip.exe")); err == nil && string(data) != "user" {
+			old = append(old, string(data))
+		}
+	}
+	if len(old) != 1 || old[0] != "v2" {
+		t.Fatalf("old copies left: %q", old)
+	}
+}
