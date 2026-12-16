@@ -179,8 +179,16 @@ func syncText(ctx context.Context, request requestFunc, events <-chan struct{}, 
 		if err != nil {
 			return errors.New("could not read the iPhone pasteboard")
 		}
+		text := data.text()
+		if text == "" && data.listsTextAfterRichFormat() {
+			data, err = request(pull("allResolved"))
+			if err != nil {
+				return errors.New("could not read the iPhone pasteboard text")
+			}
+			text = data.text()
+		}
 		seen = data.revision
-		if text := data.text(); text != "" && len(text) <= limit {
+		if text != "" && len(text) <= limit {
 			if client.Push(ctx, text) != nil {
 				return errors.New("could not send phone copy to the local UClip daemon")
 			}

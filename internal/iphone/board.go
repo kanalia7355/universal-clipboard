@@ -50,6 +50,25 @@ func (s snapshot) text() string {
 	return ""
 }
 
+func (s snapshot) listsTextAfterRichFormat() bool {
+	for _, raw := range s.items {
+		item, _ := raw.(dict)
+		types, _ := item["types"].([]any)
+		if len(types) == 0 {
+			continue
+		}
+		if first, _ := types[0].(string); slices.Contains(textTypes, first) {
+			continue
+		}
+		for _, v := range types[1:] {
+			if name, ok := v.(string); ok && slices.Contains(textTypes, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type requestFunc func(dict) (snapshot, error)
 
 func boardClient(conn net.Conn, client *remoteXPC) requestFunc {
