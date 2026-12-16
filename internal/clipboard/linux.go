@@ -15,6 +15,8 @@ import (
 )
 
 type linuxBackend struct {
+	FileCache
+	Snapshots
 	opts Options
 	x11  *xOwner
 	wl   wlOwner
@@ -161,7 +163,7 @@ func (b *linuxBackend) Write(ctx context.Context, item *protocol.ClipboardItem) 
 		}
 		mimes = []string{mime}
 	case protocol.KindFile:
-		path, err := SaveReceivedFile(b.opts.CacheDir, item.Filename, data)
+		path, err := b.Save(b.opts.CacheDir, item.Filename, data)
 		if err != nil {
 			return err
 		}
@@ -194,12 +196,19 @@ func (b *linuxBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
 func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
 	delay := b.opts.PollInterval
 	var last string
+	var lastPoll uint64
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(delay):
-			item, oversized, err := b.readX11(ctx)
+			var oversized bool
+			ev, err := b.Capture(ctx, func(ctx context.Context) (*protocol.ClipboardItem, error) {
+				item, large, err := b.readX11(ctx)
+				oversized = large
+				return item, err
+			})
+			item := ev.Item
 			delay = b.opts.PollInterval
 			if oversized {
 				// Even a successful text fallback can require the source to
@@ -209,11 +218,13 @@ func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
 			if err != nil || item == nil {
 				continue
 			}
-			item.Hash = protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
-			if item.Hash != last {
+			hash := protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
+			consecutive := ev.Sequence == lastPoll+1
+			lastPoll = ev.Sequence
+			if !consecutive || hash != last {
 				select {
-				case ch <- ChangeEvent{Item: item}:
-					last = item.Hash
+				case ch <- ev:
+					last = hash
 				case <-ctx.Done():
 					return
 				}

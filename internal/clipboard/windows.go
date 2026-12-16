@@ -88,6 +88,7 @@ func sequence() uint32 {
 }
 
 type windowsBackend struct {
+	Snapshots
 	opts    Options
 	markers privacyMarkers
 
@@ -249,7 +250,11 @@ func flagSet(format uintptr) bool {
 func (b *windowsBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.read(ctx)
+	item, err := b.read(ctx)
+	if err == nil {
+		b.written = ""
+	}
+	return item, err
 }
 
 func (b *windowsBackend) read(ctx context.Context) (*protocol.ClipboardItem, error) {
@@ -359,12 +364,14 @@ func (b *windowsBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) 
 				return
 			case <-ticker.C:
 			}
-			item := b.next(ctx)
-			if item == nil {
+			ev, _ := b.Capture(ctx, func(ctx context.Context) (*protocol.ClipboardItem, error) {
+				return b.next(ctx), nil
+			})
+			if ev.Item == nil {
 				continue
 			}
 			select {
-			case ch <- ChangeEvent{Item: item}:
+			case ch <- ev:
 			case <-ctx.Done():
 				return
 			}

@@ -179,6 +179,27 @@ func TestNativeX11Copy(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("clipboard change missed")
 	}
+	readback, err := backend.Capture(ctx, func(ctx context.Context) (*protocol.ClipboardItem, error) {
+		if err := backend.Write(ctx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}); err != nil {
+			return nil, err
+		}
+		item, err := backend.Read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return item, CopyText(ctx, []byte(text))
+	})
+	if err != nil || readback.Item == nil || string(readback.Item.Data) != "remote" {
+		t.Fatalf("remote readback = %v, %v", readback.Item, err)
+	}
+	select {
+	case event := <-changes:
+		if event.Item == nil || string(event.Item.Data) != text || event.Sequence <= readback.Sequence {
+			t.Fatalf("unexpected repeated copy: %+v", event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missed the repeated copy after reading the remote selection")
+	}
 	canceled, stopCopy := context.WithCancel(ctx)
 	stopCopy()
 	if err := CopyText(canceled, []byte("ignored")); !errors.Is(err, context.Canceled) {

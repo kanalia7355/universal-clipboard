@@ -21,6 +21,9 @@ import (
 )
 
 type darwinBackend struct {
+	FileCache
+	ImageWrite
+	Snapshots
 	opts Options
 
 	mu              sync.Mutex
@@ -61,7 +64,9 @@ func (b *darwinBackend) Read(ctx context.Context) (*protocol.ClipboardItem, erro
 		syncRemote = 1
 	}
 
-	C.uclip_darwin_read(syncImages, syncFiles, syncRemote, C.size_t(b.opts.MaxBytes), &res)
+	savedPath := C.CString(b.savedPath())
+	defer C.free(unsafe.Pointer(savedPath))
+	C.uclip_darwin_read(syncImages, syncFiles, syncRemote, C.size_t(b.opts.MaxBytes), savedPath, &res)
 	defer C.uclip_darwin_free_result(&res)
 
 	b.mu.Lock()
@@ -107,7 +112,7 @@ func (b *darwinBackend) Write(ctx context.Context, item *protocol.ClipboardItem)
 
 	var filePath string
 	if item.Kind == protocol.KindFile {
-		saved, err := SaveReceivedFile(b.opts.CacheDir, item.Filename, item.Data)
+		saved, err := b.Save(b.opts.CacheDir, item.Filename, item.Data)
 		if err != nil {
 			return fmt.Errorf("save received file: %w", err)
 		}
@@ -133,7 +138,12 @@ func (b *darwinBackend) Write(ctx context.Context, item *protocol.ClipboardItem)
 	if b.closed {
 		return nil
 	}
-	newCount := int64(C.uclip_darwin_write(cKind, cMime, cPath, cHTML, dataPtr, C.size_t(len(item.Data))))
+	var converted C.UClipDarwinReadResult
+	defer C.uclip_darwin_free_result(&converted)
+	newCount := int64(C.uclip_darwin_write(cKind, cMime, cPath, cHTML, dataPtr, C.size_t(len(item.Data)), C.size_t(b.opts.MaxBytes), &converted))
+	if converted.data != nil {
+		b.RecordPNG(item.Hash, unsafe.Slice((*byte)(unsafe.Pointer(converted.data)), int(converted.data_len)))
+	}
 	b.lastChangeCount = newCount
 	return nil
 }
@@ -157,12 +167,12 @@ func (b *darwinBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
 				if !changed {
 					continue
 				}
-				item, err := b.Read(ctx)
-				if err != nil || item == nil {
+				ev, err := b.Capture(ctx, b.Read)
+				if err != nil || ev.Item == nil {
 					continue
 				}
 				select {
-				case ch <- ChangeEvent{Item: item}:
+				case ch <- ev:
 				default:
 				}
 			}

@@ -20,6 +20,9 @@ import (
 // darwinNoCgoBackend uses macOS's built-in JXA (osascript -l JavaScript) Objective-C Bridge
 // so cross-compiled darwin binaries work out of the box even without Xcode or Go on the Mac.
 type darwinNoCgoBackend struct {
+	FileCache
+	ImageWrite
+	Snapshots
 	opts Options
 
 	mu              sync.Mutex
@@ -66,6 +69,7 @@ function run(argv) {
   var syncFiles = argv[2] === '1';
   var syncRemote = argv[3] === '1';
   var maxBytes = parseInt(argv[4], 10);
+  var savedPath = argv[5];
 
   var pb = $.NSPasteboard.generalPasteboard;
   var cc = pb.changeCount;
@@ -149,7 +153,7 @@ function run(argv) {
           if (fd && fd.length > 0 && fd.length <= maxBytes) {
             var base = ObjC.unwrap(url.lastPathComponent);
             var ext = (base.split('.').pop() || '').toLowerCase();
-            if (syncImages && ['png','jpg','jpeg','gif','webp','heic','heif','tif','tiff'].indexOf(ext) !== -1) {
+            if (syncImages && p !== savedPath && ['png','jpg','jpeg','gif','webp','heic','heif','tif','tiff'].indexOf(ext) !== -1) {
               if (['heic','heif','tif','tiff'].indexOf(ext) !== -1) {
                 var png = toPNG(fd);
                 if (png) return emit('image', 'image/png', '', '', png);
@@ -250,13 +254,13 @@ function run(argv) {
 `
 
 type jxaReadResponse struct {
-	Status        int    `json:"status"`
-	ChangeCount   int64  `json:"change_count"`
-	ViaContinuity bool   `json:"via_continuity"`
-	Kind          string `json:"kind"`
-	MIMEType      string `json:"mime_type"`
-	Filename      string `json:"filename"`
-	HTML          string `json:"html"`
+	Status        int         `json:"status"`
+	ChangeCount   json.Number `json:"change_count"`
+	ViaContinuity bool        `json:"via_continuity"`
+	Kind          string      `json:"kind"`
+	MIMEType      string      `json:"mime_type"`
+	Filename      string      `json:"filename"`
+	HTML          string      `json:"html"`
 }
 
 func (b *darwinNoCgoBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error) {
@@ -279,7 +283,7 @@ func (b *darwinNoCgoBackend) Read(ctx context.Context) (*protocol.ClipboardItem,
 	defer cancel()
 	cmd := exec.CommandContext(rctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaReadScript,
 		tmpPath, boolArg(b.opts.SyncImages), boolArg(b.opts.SyncFiles), boolArg(b.opts.SyncRemoteApple),
-		strconv.Itoa(b.opts.MaxBytes))
+		strconv.Itoa(b.opts.MaxBytes), b.savedPath())
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -289,8 +293,12 @@ func (b *darwinNoCgoBackend) Read(ctx context.Context) (*protocol.ClipboardItem,
 	if err := json.Unmarshal([]byte(strings.TrimSpace(string(out))), &resp); err != nil {
 		return nil, err
 	}
+	count, err := resp.ChangeCount.Int64()
+	if err != nil {
+		return nil, fmt.Errorf("read pasteboard change count: %w", err)
+	}
 	b.mu.Lock()
-	b.lastChangeCount = resp.ChangeCount
+	b.lastChangeCount = count
 	b.mu.Unlock()
 	if resp.Status != 1 {
 		return nil, nil
@@ -322,7 +330,7 @@ func (b *darwinNoCgoBackend) Write(ctx context.Context, item *protocol.Clipboard
 	var payloadPath string
 	var cleanupPayload bool
 	if item.Kind == protocol.KindFile {
-		saved, err := SaveReceivedFile(b.opts.CacheDir, item.Filename, item.Data)
+		saved, err := b.Save(b.opts.CacheDir, item.Filename, item.Data)
 		if err != nil {
 			return fmt.Errorf("save received file: %w", err)
 		}
@@ -363,14 +371,23 @@ func (b *darwinNoCgoBackend) Write(ctx context.Context, item *protocol.Clipboard
 
 	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(wctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaWriteScript,
-		string(item.Kind), item.MIMEType, filepath.Clean(payloadPath), htmlPath).Output()
-	if err != nil {
+	cmd := exec.CommandContext(wctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaWriteScript,
+		string(item.Kind), item.MIMEType, filepath.Clean(payloadPath), htmlPath)
+	out, err := cmd.Output()
+	if err != nil && cmd.Process == nil {
 		return err
 	}
-	if cc, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil {
-		b.lastChangeCount = cc
+	if item.Kind == protocol.KindImage && item.MIMEType != "image/jpeg" && item.MIMEType != "image/gif" && item.MIMEType != "image/png" {
+		b.RecordPNG(item.Hash, item.Data)
 	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrWriteUncertain, err)
+	}
+	cc, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrWriteUncertain, err)
+	}
+	b.lastChangeCount = cc
 	return nil
 }
 
@@ -396,12 +413,12 @@ func (b *darwinNoCgoBackend) Watch(ctx context.Context) (<-chan ChangeEvent, err
 				if !changed {
 					continue
 				}
-				item, err := b.Read(ctx)
-				if err != nil || item == nil {
+				ev, err := b.Capture(ctx, b.Read)
+				if err != nil || ev.Item == nil {
 					continue
 				}
 				select {
-				case ch <- ChangeEvent{Item: item}:
+				case ch <- ev:
 				default:
 				}
 			}

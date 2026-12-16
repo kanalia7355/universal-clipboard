@@ -3,6 +3,7 @@ package clipboard
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"mime"
 	"net/url"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/narasaka/universal-clipboard/internal/protocol"
@@ -29,12 +32,41 @@ type Options struct {
 // ChangeEvent notifies the sync engine when the local clipboard changed.
 type ChangeEvent struct {
 	// Item may be pre-populated by polling backends (e.g. macOS) or nil for trigger-only backends (Wayland).
-	Item *protocol.ClipboardItem
+	Item     *protocol.ClipboardItem
+	Sequence uint64
 }
+
+type Snapshots struct {
+	once     sync.Once
+	reading  chan struct{}
+	sequence atomic.Uint64
+}
+
+func (s *Snapshots) NewChangeEvent(item *protocol.ClipboardItem) ChangeEvent {
+	return ChangeEvent{Item: item, Sequence: s.sequence.Add(1)}
+}
+
+func (s *Snapshots) Capture(ctx context.Context, read func(context.Context) (*protocol.ClipboardItem, error)) (ChangeEvent, error) {
+	s.once.Do(func() { s.reading = make(chan struct{}, 1) })
+	select {
+	case s.reading <- struct{}{}:
+		defer func() { <-s.reading }()
+	case <-ctx.Done():
+		return ChangeEvent{}, ctx.Err()
+	}
+	item, err := read(ctx)
+	if err != nil || item == nil {
+		return ChangeEvent{}, err
+	}
+	return s.NewChangeEvent(item), nil
+}
+
+var ErrWriteUncertain = errors.New("clipboard write outcome unknown")
 
 // Backend abstracts OS clipboard read/write/watch operations.
 type Backend interface {
 	Name() string
+	Capture(context.Context, func(context.Context) (*protocol.ClipboardItem, error)) (ChangeEvent, error)
 	Read(ctx context.Context) (*protocol.ClipboardItem, error)
 	Write(ctx context.Context, item *protocol.ClipboardItem) error
 	Watch(ctx context.Context) (<-chan ChangeEvent, error)
@@ -65,6 +97,51 @@ func SanitizeFilename(name string) string {
 		return "clipboard-file"
 	}
 	return out
+}
+
+type ImageWrite struct {
+	converted atomic.Pointer[imageHashes]
+}
+
+type imageHashes struct {
+	source string
+	png    string
+}
+
+func (w *ImageWrite) RecordPNG(source string, data []byte) {
+	w.converted.Store(&imageHashes{source: source, png: protocol.ComputeHash(protocol.KindImage, "image/png", "", data)})
+}
+
+func (w *ImageWrite) MatchesPNG(source, png string) bool {
+	hashes := w.converted.Load()
+	return hashes != nil && hashes.source == source && hashes.png == png
+}
+
+type FileCache struct {
+	lastPath atomic.Pointer[string]
+}
+
+func (c *FileCache) Save(dir, filename string, data []byte) (string, error) {
+	c.lastPath.Store(nil)
+	path, err := SaveReceivedFile(dir, filename, data)
+	if err == nil {
+		c.lastPath.Store(&path)
+	}
+	return path, err
+}
+
+func (c *FileCache) savedPath() string {
+	if path := c.lastPath.Load(); path != nil {
+		return *path
+	}
+	return ""
+}
+
+func (c *FileCache) SavedFilename() string {
+	if path := c.savedPath(); path != "" {
+		return filepath.Base(path)
+	}
+	return ""
 }
 
 // SaveReceivedFile writes an incoming clipboard file to cacheDir and prunes stale files.
