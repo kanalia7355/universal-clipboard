@@ -21,7 +21,7 @@ import Docs from '../../layouts/Docs.astro';
 
   <section id="login">
     <h2>Sync stops after login</h2>
-    <p>Run <code>uclip upgrade</code>. Older Linux services saved display settings that expired at logout. The upgrade refreshes the service and preserves pairings. If v0.3.2 asks you to repeat setup, wait a few seconds and check <code>uclip status</code>. If the message persists, check for custom changes in <code>~/.config/systemd/user/uclip.service</code> before rerunning <code>uclip setup</code>.</p>
+    <p>Older Linux services saved display settings that expired at logout. <a href={docs + 'cli/#upgrade'}>Upgrade the copy of UClip used by the service</a> to refresh those settings and keep your pairings. If v0.3.2 asks you to repeat setup, wait a few seconds and check <code>uclip status</code>. If the message persists, check for custom changes in <code>~/.config/systemd/user/uclip.service</code> before rerunning <code>uclip setup</code>.</p>
     <Command command="systemctl --user is-active graphical-session.target" />
     <p>If this reports <code>inactive</code> and your window manager skips XDG autostart, follow the <a href={linuxGuide + '#session-startup'}>session startup instructions</a>. They also apply when the clipboard works in a terminal but the service can’t reach your display.</p>
     <p>On GNOME Wayland, UClip can fall back to XWayland. Check that <code>echo "$DISPLAY"</code> prints a value. Even with XWayland running, GNOME can prevent background reads from native Wayland apps.</p>
