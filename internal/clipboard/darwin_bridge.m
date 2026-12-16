@@ -105,7 +105,7 @@ void uclip_darwin_free_result(UClipDarwinReadResult *res) {
     memset(res, 0, sizeof(*res));
 }
 
-void uclip_darwin_read(int sync_images, int sync_files, int sync_remote, size_t max_bytes, UClipDarwinReadResult *out) {
+void uclip_darwin_read(int sync_images, int sync_files, int sync_remote, size_t max_bytes, const char *saved_path, UClipDarwinReadResult *out) {
     memset(out, 0, sizeof(*out));
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
@@ -163,7 +163,7 @@ void uclip_darwin_read(int sync_images, int sync_files, int sync_remote, size_t 
                             NSData *fileData = [NSData dataWithContentsOfFile:path];
                             if (fileData && fileData.length > 0 && fileData.length <= max_bytes) {
                                 NSString *ext = path.pathExtension.lowercaseString;
-                                if (sync_images && [@[@"png", @"jpg", @"jpeg", @"gif", @"webp", @"heic", @"heif", @"tif", @"tiff"] containsObject:ext]) {
+                                if (sync_images && ![path isEqualToString:[NSString stringWithUTF8String:saved_path]] && [@[@"png", @"jpg", @"jpeg", @"gif", @"webp", @"heic", @"heif", @"tif", @"tiff"] containsObject:ext]) {
                                     if ([ext isEqualToString:@"heic"] || [ext isEqualToString:@"heif"] || [ext isEqualToString:@"tif"] || [ext isEqualToString:@"tiff"]) {
                                         NSData *png = convert_image_to_png(fileData);
                                         if (png && png.length <= max_bytes) {

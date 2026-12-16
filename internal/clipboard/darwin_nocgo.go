@@ -69,6 +69,7 @@ function run(argv) {
   var syncFiles = argv[2] === '1';
   var syncRemote = argv[3] === '1';
   var maxBytes = parseInt(argv[4], 10);
+  var savedPath = argv[5];
 
   var pb = $.NSPasteboard.generalPasteboard;
   var cc = pb.changeCount;
@@ -152,7 +153,7 @@ function run(argv) {
           if (fd && fd.length > 0 && fd.length <= maxBytes) {
             var base = ObjC.unwrap(url.lastPathComponent);
             var ext = (base.split('.').pop() || '').toLowerCase();
-            if (syncImages && ['png','jpg','jpeg','gif','webp','heic','heif','tif','tiff'].indexOf(ext) !== -1) {
+            if (syncImages && p !== savedPath && ['png','jpg','jpeg','gif','webp','heic','heif','tif','tiff'].indexOf(ext) !== -1) {
               if (['heic','heif','tif','tiff'].indexOf(ext) !== -1) {
                 var png = toPNG(fd);
                 if (png) return emit('image', 'image/png', '', '', png);
@@ -282,7 +283,7 @@ func (b *darwinNoCgoBackend) Read(ctx context.Context) (*protocol.ClipboardItem,
 	defer cancel()
 	cmd := exec.CommandContext(rctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaReadScript,
 		tmpPath, boolArg(b.opts.SyncImages), boolArg(b.opts.SyncFiles), boolArg(b.opts.SyncRemoteApple),
-		strconv.Itoa(b.opts.MaxBytes))
+		strconv.Itoa(b.opts.MaxBytes), b.savedPath())
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err

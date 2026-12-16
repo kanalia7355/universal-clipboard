@@ -64,7 +64,9 @@ func (b *darwinBackend) Read(ctx context.Context) (*protocol.ClipboardItem, erro
 		syncRemote = 1
 	}
 
-	C.uclip_darwin_read(syncImages, syncFiles, syncRemote, C.size_t(b.opts.MaxBytes), &res)
+	savedPath := C.CString(b.savedPath())
+	defer C.free(unsafe.Pointer(savedPath))
+	C.uclip_darwin_read(syncImages, syncFiles, syncRemote, C.size_t(b.opts.MaxBytes), savedPath, &res)
 	defer C.uclip_darwin_free_result(&res)
 
 	b.mu.Lock()

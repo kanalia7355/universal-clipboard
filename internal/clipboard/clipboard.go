@@ -115,22 +115,28 @@ func (w *ImageWrite) MatchesPNG(source, png string) bool {
 }
 
 type FileCache struct {
-	lastName atomic.Pointer[string]
+	lastPath atomic.Pointer[string]
 }
 
 func (c *FileCache) Save(dir, filename string, data []byte) (string, error) {
-	c.lastName.Store(nil)
+	c.lastPath.Store(nil)
 	path, err := SaveReceivedFile(dir, filename, data)
 	if err == nil {
-		name := filepath.Base(path)
-		c.lastName.Store(&name)
+		c.lastPath.Store(&path)
 	}
 	return path, err
 }
 
+func (c *FileCache) savedPath() string {
+	if path := c.lastPath.Load(); path != nil {
+		return *path
+	}
+	return ""
+}
+
 func (c *FileCache) SavedFilename() string {
-	if name := c.lastName.Load(); name != nil {
-		return *name
+	if path := c.savedPath(); path != "" {
+		return filepath.Base(path)
 	}
 	return ""
 }
