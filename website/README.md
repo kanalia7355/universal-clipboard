@@ -4,11 +4,11 @@ Run `npm ci` and `npm run dev` from this directory. Open [localhost:4321/uclip/]
 
 ## Deploy
 
-Every push to `main`, including a merged pull request, runs [Deploy website](../.github/workflows/website.yml). GitHub Actions builds the pushed commit and deploys it to the `uclip-website` Worker. Deployments queue so that only one runs at a time.
+Every push to `main`, including a merged pull request, runs [Deploy website](../.github/workflows/website.yml). The build job uploads the static files in `website/dist`. A fresh runner checks out only `website/deploy`, installs its locked Cloudflare CLI with install scripts disabled, and downloads those files.
 
 The `uclip-website` GitHub environment allows deployments from the `main` branch only. It supplies the `CLOUDFLARE_ACCOUNT_ID` variable and the `CLOUDFLARE_API_TOKEN` secret to the deploy step.
 
-For a manual deployment, sign in to the Aurum Squared Cloudflare account with `npx cf login` and run `npm run deploy` from this directory.
+Deployments queue one at a time. Just before publishing, the workflow skips any revision that is no longer the tip of `main`. To roll back, revert the unwanted change on `main` through a pull request. The revert follows the same queue. To retry a failed deployment, rerun the workflow for the current tip of `main`.
 
 The company site redirects [aurumsquared.com/uclip](https://aurumsquared.com/uclip) to the `www` host. Keep the Worker routes limited to `www.aurumsquared.com/uclip` and `www.aurumsquared.com/uclip/*`. The landing page owns both domains.
 

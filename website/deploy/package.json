@@ -1,0 +1,8 @@
+{
+  "name": "uclip-website-deploy",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "cf": "1.1.0"
+  }
+}

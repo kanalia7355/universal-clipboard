@@ -5,8 +5,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "preview": "astro preview",
-    "deploy": "npm run build && cf deploy dist"
+    "preview": "astro preview"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
@@ -15,8 +14,5 @@
     "@tailwindcss/vite": "^4.3.5",
     "astro": "^7.5.1",
     "tailwindcss": "^4.3.5"
-  },
-  "devDependencies": {
-    "cf": "^1.1.0"
   }
 }
