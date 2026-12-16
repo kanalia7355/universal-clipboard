@@ -42,8 +42,11 @@ type Engine struct {
 	stats             EngineStats
 }
 
+type savedFileSource interface{ SavedFilename() string }
+
 type pendingWrite struct {
 	remote   *protocol.ClipboardItem
+	cache    savedFileSource
 	echoHash string
 	local    *protocol.ClipboardItem
 }
@@ -338,7 +341,8 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	}
 
 	previous := e.latest
-	p := &pendingWrite{remote: item}
+	cache, _ := e.backend.(savedFileSource)
+	p := &pendingWrite{remote: item, cache: cache}
 	e.pending = p
 	e.mu.Unlock()
 
@@ -368,7 +372,13 @@ func (p *pendingWrite) matches(current *protocol.ClipboardItem) bool {
 	if current.Kind == protocol.KindImage {
 		return clipboard.IsDirectImageExt(p.remote.Filename)
 	}
-	return current.Kind == protocol.KindFile && clipboard.MatchesReceivedFilename(p.remote.Filename, current.Filename)
+	if current.Kind != protocol.KindFile {
+		return false
+	}
+	if p.cache != nil {
+		return current.Filename == p.cache.SavedFilename()
+	}
+	return current.Filename == clipboard.SanitizeFilename(p.remote.Filename)
 }
 
 func (e *Engine) reconcileClipboard(ctx context.Context, p *pendingWrite, observed *protocol.ClipboardItem) {
@@ -383,7 +393,7 @@ func (e *Engine) reconcileClipboard(ctx context.Context, p *pendingWrite, observ
 		e.finalizeLocal(current)
 		own := p.matches(current)
 		e.mu.Lock()
-		if p.local == observed {
+		if p.local == observed && clipboard.LatestSequence() == sequence {
 			e.lastReadback = sequence
 			if own {
 				p.echoHash = current.Hash

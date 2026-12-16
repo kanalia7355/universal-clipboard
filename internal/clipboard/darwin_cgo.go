@@ -21,6 +21,7 @@ import (
 )
 
 type darwinBackend struct {
+	FileCache
 	opts Options
 
 	mu              sync.Mutex
@@ -107,7 +108,7 @@ func (b *darwinBackend) Write(ctx context.Context, item *protocol.ClipboardItem)
 
 	var filePath string
 	if item.Kind == protocol.KindFile {
-		saved, err := SaveReceivedFile(b.opts.CacheDir, item.Filename, item.Data)
+		saved, err := b.Save(b.opts.CacheDir, item.Filename, item.Data)
 		if err != nil {
 			return fmt.Errorf("save received file: %w", err)
 		}

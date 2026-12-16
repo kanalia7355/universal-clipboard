@@ -79,18 +79,25 @@ func SanitizeFilename(name string) string {
 	return out
 }
 
-func MatchesReceivedFilename(name, saved string) bool {
-	safe := SanitizeFilename(name)
-	if saved == safe {
-		return true
+type FileCache struct {
+	lastName atomic.Pointer[string]
+}
+
+func (c *FileCache) Save(dir, filename string, data []byte) (string, error) {
+	c.lastName.Store(nil)
+	path, err := SaveReceivedFile(dir, filename, data)
+	if err == nil {
+		name := filepath.Base(path)
+		c.lastName.Store(&name)
 	}
-	ext := filepath.Ext(safe)
-	suffix, ok := strings.CutPrefix(saved, strings.TrimSuffix(safe, ext)+"-")
-	if !ok {
-		return false
+	return path, err
+}
+
+func (c *FileCache) SavedFilename() string {
+	if name := c.lastName.Load(); name != nil {
+		return *name
 	}
-	n, ok := strings.CutSuffix(suffix, ext)
-	return ok && len(n) > 0 && len(n) <= 5 && strings.Trim(n, "0123456789") == ""
+	return ""
 }
 
 // SaveReceivedFile writes an incoming clipboard file to cacheDir and prunes stale files.

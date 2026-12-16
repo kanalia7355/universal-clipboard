@@ -20,6 +20,7 @@ import (
 // darwinNoCgoBackend uses macOS's built-in JXA (osascript -l JavaScript) Objective-C Bridge
 // so cross-compiled darwin binaries work out of the box even without Xcode or Go on the Mac.
 type darwinNoCgoBackend struct {
+	FileCache
 	opts Options
 
 	mu              sync.Mutex
@@ -322,7 +323,7 @@ func (b *darwinNoCgoBackend) Write(ctx context.Context, item *protocol.Clipboard
 	var payloadPath string
 	var cleanupPayload bool
 	if item.Kind == protocol.KindFile {
-		saved, err := SaveReceivedFile(b.opts.CacheDir, item.Filename, item.Data)
+		saved, err := b.Save(b.opts.CacheDir, item.Filename, item.Data)
 		if err != nil {
 			return fmt.Errorf("save received file: %w", err)
 		}

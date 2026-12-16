@@ -15,6 +15,7 @@ import (
 )
 
 type linuxBackend struct {
+	FileCache
 	opts Options
 	x11  *xOwner
 	wl   wlOwner
@@ -161,7 +162,7 @@ func (b *linuxBackend) Write(ctx context.Context, item *protocol.ClipboardItem) 
 		}
 		mimes = []string{mime}
 	case protocol.KindFile:
-		path, err := SaveReceivedFile(b.opts.CacheDir, item.Filename, data)
+		path, err := b.Save(b.opts.CacheDir, item.Filename, data)
 		if err != nil {
 			return err
 		}

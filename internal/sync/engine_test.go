@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 
@@ -12,6 +13,7 @@ import (
 )
 
 type writeBackend struct {
+	clipboard.FileCache
 	*mockBackend
 	beforeRead func()
 	write      func(context.Context, *protocol.ClipboardItem) error
@@ -291,9 +293,12 @@ func TestQueuedLocalCopyCannotReplaceNewerReadback(t *testing.T) {
 		<-backend.ch
 		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
 		engine.handleLocalEvent(ctx, <-backend.ch)
+		return nil
+	}
+	backend.beforeRead = func() {
+		backend.beforeRead = nil
 		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("queued")})
 		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("newest")})
-		return nil
 	}
 	remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}
 	if ok, err := engine.HandleRemoteItem(ctx, remote, false); !ok || err != nil {
@@ -312,14 +317,16 @@ func TestRemoteFileReadback(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		filename  string
+		collision bool
 		wantLocal bool
 	}{
-		{"sanitized name", "r_sum_.pdf", false},
-		{"existing cache entry", "r_sum_-12345.pdf", false},
-		{"different file with identical bytes", "another.pdf", true},
+		{"sanitized name", "", false, false},
+		{"existing cache entry", "", true, false},
+		{"different file with identical bytes", "another.pdf", false, true},
+		{"numbered local copy", "r_sum_-1.pdf", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-
+			dir := t.TempDir()
 			ctx := t.Context()
 			backend := &writeBackend{mockBackend: newMockBackend("test")}
 			engine := NewEngine(config.Default(), backend, nil)
@@ -328,8 +335,20 @@ func TestRemoteFileReadback(t *testing.T) {
 			backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
 				backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("local")})
 				engine.handleLocalEvent(ctx, <-backend.ch)
+				if tc.collision {
+					if _, err := backend.Save(dir, item.Filename, item.Data); err != nil {
+						return err
+					}
+				}
+				path, err := backend.Save(dir, item.Filename, item.Data)
+				if err != nil {
+					return err
+				}
 				saved := *item
-				saved.Filename = tc.filename
+				saved.Filename = filepath.Base(path)
+				if tc.wantLocal {
+					saved.Filename = tc.filename
+				}
 				return backend.mockBackend.Write(ctx, &saved)
 			}
 			remote := &protocol.ClipboardItem{Kind: protocol.KindFile, Filename: "résumé.pdf", Data: []byte("pdf")}
