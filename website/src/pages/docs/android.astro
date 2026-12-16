@@ -25,11 +25,24 @@ import Docs from '../../layouts/Docs.astro';
 
   <section id="wifi">
     <h2>Switch to Wi-Fi</h2>
-    <p>Use this option only on a trusted network. It enables adb over TCP until the phone reboots, even while sync is paused. Connect by USB and run both commands in order.</p>
+    <p>Connect the phone to Wi-Fi on the same trusted network as your Linux computer. Setup needs the phone’s Wi-Fi IPv4 address. Keep the USB cable connected.</p>
+    <p>The <code>--wifi</code> option enables adb over TCP until the phone reboots, even while sync is paused. Run both commands in order.</p>
     <Command command="uclip stop" />
     <Command command="uclip setup --android --wifi" />
-    <p>Unplug the phone after setup and keep both devices on the same network. After each phone reboot, reconnect by USB and repeat both commands.</p>
-    <p>For <strong>Wireless debugging</strong> on Android 11 or newer, or to share adb with Android Studio or scrcpy, stop UClip first. Start your adb server, use <code>adb pair</code> and <code>adb connect</code> for Wireless debugging, then run <code>uclip start</code>. Keep the server running.</p>
+    <p>Unplug the phone after setup. After each phone reboot, reconnect to Wi-Fi and USB and repeat both commands.</p>
+  </section>
+
+  <section id="wireless-debugging">
+    <h2>Use Android’s Wireless debugging instead</h2>
+    <p>On Android 11 or newer, you can use the adb server from Android SDK Platform Tools after USB pairing. Skip <code>--wifi</code> for this method. Connect both devices to the same trusted Wi-Fi network.</p>
+    <ol>
+      <li>Run <code>uclip stop</code>, then <code>adb start-server</code>. This also lets you share adb with Android Studio or scrcpy.</li>
+      <li>In <strong>Developer options</strong>, turn on <strong>Wireless debugging</strong>. If Android asks whether to allow debugging on this network, tap <strong>Allow</strong>.</li>
+      <li>Open <strong>Wireless debugging</strong> and select <strong>Pair device with pairing code</strong>. Run <code>adb pair IP:PORT</code> with the address and port shown in that dialog. Enter the code when prompted.</li>
+      <li>Unplug the cable and check <code>adb devices</code>. If the phone doesn’t connect automatically, run <code>adb connect IP:PORT</code> with the address and connection port on the main Wireless debugging screen. The pairing port can be different.</li>
+      <li>Once <code>adb devices</code> lists the wireless connection as <code>device</code>, run <code>uclip start</code>. Leave the adb server running.</li>
+    </ol>
+    <p>See <a href="https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi">Android’s wireless pairing guide</a> for screenshots and connection help.</p>
   </section>
 
   <section id="verify">

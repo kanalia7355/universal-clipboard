@@ -30,7 +30,7 @@ const groups = [
     title: 'Local clipboard and foreground sync',
     commands: [
       ['uclip copy "hello"', 'Write text to the clipboard, or pipe text into uclip copy'],
-      ['uclip paste', 'Print the current clipboard text'],
+      ['uclip paste', 'Write raw clipboard data to stdout. Images and files can produce binary output.'],
       ['uclip up', 'Run sync in this terminal until you press Ctrl+C'],
       ['uclip up --images --files', 'Try experimental image and file sync between desktops'],
       ['uclip keygen', 'Generate a shared secret for relay clients'],
