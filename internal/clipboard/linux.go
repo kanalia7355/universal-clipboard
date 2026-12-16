@@ -196,6 +196,7 @@ func (b *linuxBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
 func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
 	delay := b.opts.PollInterval
 	var last string
+	var lastPoll uint64
 	for {
 		select {
 		case <-ctx.Done():
@@ -217,11 +218,13 @@ func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
 			if err != nil || item == nil {
 				continue
 			}
-			item.Hash = protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
-			if item.Hash != last {
+			hash := protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
+			consecutive := ev.Sequence == lastPoll+1
+			lastPoll = ev.Sequence
+			if !consecutive || hash != last {
 				select {
 				case ch <- ev:
-					last = item.Hash
+					last = hash
 				case <-ctx.Done():
 					return
 				}
