@@ -176,3 +176,26 @@ func TestNewLocalCopyDuringRemoteWriteStaysCurrent(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteWriteLandsAfterLocalCopy(t *testing.T) {
+	ctx := t.Context()
+	backend := &writeBackend{mockBackend: newMockBackend("test")}
+	engine := NewEngine(config.Default(), backend, nil)
+	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("local")})
+		engine.handleLocalEvent(ctx, <-backend.ch)
+		return backend.mockBackend.Write(ctx, item)
+	}
+	remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}
+	remote.Finalize("phone", "ios", "iPhone")
+	if ok, err := engine.HandleRemoteItem(ctx, remote, true); !ok || err != nil {
+		t.Fatalf("remote write returned %v, %v", ok, err)
+	}
+	if got := engine.Latest(); got == nil || got.ID != remote.ID {
+		t.Errorf("latest = %v, want remote item", got)
+	}
+	engine.handleLocalEvent(ctx, <-backend.ch)
+	if stats := engine.Stats(); stats.SentCount != 1 || stats.ReceivedCount != 1 || stats.SuppressedEchoes != 1 {
+		t.Errorf("unexpected stats after delayed echo: %+v", stats)
+	}
+}

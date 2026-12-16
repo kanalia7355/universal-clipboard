@@ -258,12 +258,11 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 // If rebroadcast is true (e.g. direct iOS HTTP push), it also fans out to other peers.
 func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardItem, rebroadcast bool) (bool, error) {
 	applied, err := e.applyRemoteItem(ctx, item)
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		e.logger.Printf("clipboard write error: %v", err)
-		return false, err
 	}
 	if !applied {
-		return false, nil
+		return false, err
 	}
 
 	e.logger.Printf("applied remote clipboard from %s (%s) [%s %s, %d bytes, hash %.8s]",
@@ -317,8 +316,16 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	err := e.backend.Write(ctx, item)
 
 	e.mu.Lock()
+	if err == nil && e.latest != previous && e.pendingHash != "" && !e.pendingEcho {
+		local := e.latest
+		e.mu.Unlock()
+		if e.clipboardMatches(ctx, item.Hash) {
+			previous = local
+		}
+		e.mu.Lock()
+	}
 	defer e.mu.Unlock()
-	superseded := !e.pendingEcho && e.latest != previous
+	superseded := e.pendingHash == "" || (!e.pendingEcho && e.latest != previous)
 	e.pendingHash = ""
 	e.pendingEcho = false
 	if err != nil {
@@ -339,6 +346,14 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	e.stats.LastKind = string(item.Kind)
 	e.stats.LastBytes = len(item.Data)
 	return true, nil
+}
+
+func (e *Engine) clipboardMatches(ctx context.Context, hash string) bool {
+	current, err := e.backend.Read(ctx)
+	if err != nil || current == nil {
+		return false
+	}
+	return protocol.ComputeHash(current.Kind, current.MIMEType, current.Filename, current.Data) == hash
 }
 
 func (e *Engine) broadcast(ctx context.Context, transports []Transport, item *protocol.ClipboardItem) {
