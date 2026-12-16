@@ -25,7 +25,9 @@ type Engine struct {
 	backend clipboard.Backend
 	logger  *log.Logger
 
+	remoteWrite       chan struct{}
 	mu                sync.RWMutex
+	pendingHash       string
 	transports        []Transport
 	subscribers       map[chan *protocol.ClipboardItem]struct{}
 	latest            *protocol.ClipboardItem
@@ -60,6 +62,7 @@ func NewEngine(cfg *config.Config, backend clipboard.Backend, logger *log.Logger
 		cfg:         cfg,
 		backend:     backend,
 		logger:      logger,
+		remoteWrite: make(chan struct{}, 1),
 		subscribers: make(map[chan *protocol.ClipboardItem]struct{}),
 		stats:       EngineStats{StartedAt: time.Now()},
 	}
@@ -180,7 +183,7 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 
 	e.mu.Lock()
 	// 1. Suppress echo of an item we just applied from a remote peer.
-	if item.Hash == e.lastAppliedHash && time.Since(e.lastAppliedAt) < 15*time.Second {
+	if item.Hash == e.pendingHash || (item.Hash == e.lastAppliedHash && time.Since(e.lastAppliedAt) < 15*time.Second) {
 		e.stats.SuppressedEchoes++
 		e.mu.Unlock()
 		return
@@ -240,18 +243,45 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 // HandleRemoteItem validates and applies an incoming clipboard update from a peer, relay, or iOS client.
 // If rebroadcast is true (e.g. direct iOS HTTP push), it also fans out to other peers.
 func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardItem, rebroadcast bool) (bool, error) {
-	if item == nil || len(item.Data) == 0 {
+	applied, err := e.applyRemoteItem(ctx, item)
+	if err != nil {
+		e.logger.Printf("clipboard write error: %v", err)
+		return false, err
+	}
+	if !applied {
 		return false, nil
+	}
+
+	e.logger.Printf("applied remote clipboard from %s (%s) [%s %s, %d bytes, hash %.8s]",
+		item.OriginName, item.OriginOS, item.Kind, item.MIMEType, len(item.Data), item.Hash)
+
+	if rebroadcast {
+		e.mu.RLock()
+		transports := append([]Transport(nil), e.transports...)
+		e.mu.RUnlock()
+		e.broadcast(ctx, transports, item)
+	}
+	return true, nil
+}
+
+func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardItem) (bool, error) {
+	if item == nil || len(item.Data) == 0 || (item.OriginID != "" && item.OriginID == e.cfg.DeviceID) {
+		return false, nil
+	}
+	select {
+	case e.remoteWrite <- struct{}{}:
+		defer func() { <-e.remoteWrite }()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	if item.Hash == "" {
 		item.Hash = protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
 	}
 
 	e.mu.Lock()
-	if item.OriginID != "" && item.OriginID == e.cfg.DeviceID {
-		e.mu.Unlock()
-		return false, nil
-	}
 	if item.Hash == e.lastLocalHash || item.Hash == e.lastAppliedHash {
 		e.mu.Unlock()
 		return false, nil
@@ -263,7 +293,17 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 		return false, nil
 	}
 
-	// Pre-mark hash before writing so the OS watcher immediately recognizes it as our own write.
+	e.pendingHash = item.Hash
+	e.mu.Unlock()
+
+	err := e.backend.Write(ctx, item)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.pendingHash = ""
+	if err != nil {
+		return false, err
+	}
 	e.lastAppliedHash = item.Hash
 	e.lastAppliedAt = time.Now()
 	e.lastLocalHash = item.Hash
@@ -271,29 +311,10 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 	e.latest = item
 	e.notifySubscribersLocked(item)
 	e.stats.ReceivedCount++
-	e.stats.LastSyncAt = time.Now()
+	e.stats.LastSyncAt = e.lastAppliedAt
 	e.stats.LastOrigin = item.OriginName
 	e.stats.LastKind = string(item.Kind)
 	e.stats.LastBytes = len(item.Data)
-	transports := append([]Transport(nil), e.transports...)
-	e.mu.Unlock()
-
-	if err := e.backend.Write(ctx, item); err != nil {
-		e.logger.Printf("clipboard write error: %v", err)
-		return false, err
-	}
-
-	// Suppress clipboard notifications that arrive just after our write completes.
-	e.mu.Lock()
-	e.lastAppliedAt = time.Now()
-	e.mu.Unlock()
-
-	e.logger.Printf("applied remote clipboard from %s (%s) [%s %s, %d bytes, hash %.8s]",
-		item.OriginName, item.OriginOS, item.Kind, item.MIMEType, len(item.Data), item.Hash)
-
-	if rebroadcast && len(transports) > 0 {
-		e.broadcast(ctx, transports, item)
-	}
 	return true, nil
 }
 
