@@ -109,3 +109,70 @@ func TestConcurrentRetryWaitsForFailedWrite(t *testing.T) {
 		}
 	})
 }
+
+type recordedCopies []string
+
+func (r *recordedCopies) Name() string { return "recorder" }
+
+func (r *recordedCopies) Publish(_ context.Context, item *protocol.ClipboardItem) error {
+	*r = append(*r, string(item.Data))
+	return nil
+}
+
+func TestNewLocalCopyDuringRemoteWriteStaysCurrent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		echo bool
+	}{
+		{"after watcher echo", true},
+		{"without watcher echo", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			backend := &writeBackend{mockBackend: newMockBackend("test")}
+			engine := NewEngine(config.Default(), backend, nil)
+			local := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("local")}
+			if tc.echo {
+				backend.SimulateUserCopy(local)
+				engine.handleLocalEvent(ctx, <-backend.ch)
+			}
+			var sent recordedCopies
+			engine.AddTransport(&sent)
+			updates, unsubscribe := engine.Subscribe()
+			defer unsubscribe()
+
+			backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+				if err := backend.mockBackend.Write(ctx, item); err != nil {
+					return err
+				}
+				if event := <-backend.ch; tc.echo {
+					engine.handleLocalEvent(ctx, event)
+				}
+				backend.SimulateUserCopy(local)
+				engine.handleLocalEvent(ctx, <-backend.ch)
+				return nil
+			}
+			remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}
+			remote.Finalize("phone", "ios", "iPhone")
+			if ok, err := engine.HandleRemoteItem(ctx, remote, true); !ok || err != nil {
+				t.Fatalf("remote write returned %v, %v", ok, err)
+			}
+			if item := engine.Latest(); item == nil || string(item.Data) != "local" {
+				t.Errorf("latest = %v, want the newer local copy", item)
+			}
+			if n := len(updates); n != 1 || string((<-updates).Data) != "local" {
+				t.Errorf("want only the newer local copy, got %d updates", n)
+			}
+			if len(sent) != 1 || sent[0] != "local" {
+				t.Errorf("published %q, want only the newer local copy", sent)
+			}
+			if stats := engine.Stats(); stats.ReceivedCount != 1 || stats.LastOrigin == remote.OriginName {
+				t.Errorf("unexpected stats after local copy: %+v", stats)
+			}
+			backend.write = backend.mockBackend.Write
+			if ok, err := engine.HandleRemoteItem(ctx, remote, false); !ok || err != nil {
+				t.Fatalf("repeating the remote copy returned %v, %v", ok, err)
+			}
+		})
+	}
+}

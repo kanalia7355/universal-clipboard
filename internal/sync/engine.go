@@ -28,6 +28,7 @@ type Engine struct {
 	remoteWrite       chan struct{}
 	mu                sync.RWMutex
 	pendingHash       string
+	pendingEcho       bool
 	transports        []Transport
 	subscribers       map[chan *protocol.ClipboardItem]struct{}
 	latest            *protocol.ClipboardItem
@@ -183,7 +184,20 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 
 	e.mu.Lock()
 	// 1. Suppress echo of an item we just applied from a remote peer.
-	if item.Hash == e.pendingHash || (item.Hash == e.lastAppliedHash && time.Since(e.lastAppliedAt) < 15*time.Second) {
+	if item.Hash == e.pendingHash {
+		e.pendingEcho = true
+		e.stats.SuppressedEchoes++
+		e.mu.Unlock()
+		return
+	}
+	if e.pendingEcho {
+		e.lastLocalHash = e.pendingHash
+		e.lastAppliedHash = ""
+		e.lastWasContinuity = false
+		e.pendingHash = ""
+		e.pendingEcho = false
+	}
+	if item.Hash == e.lastAppliedHash && time.Since(e.lastAppliedAt) < 15*time.Second {
 		e.stats.SuppressedEchoes++
 		e.mu.Unlock()
 		return
@@ -257,7 +271,10 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 
 	if rebroadcast {
 		e.mu.RLock()
-		transports := append([]Transport(nil), e.transports...)
+		var transports []Transport
+		if e.latest == item {
+			transports = append(transports, e.transports...)
+		}
 		e.mu.RUnlock()
 		e.broadcast(ctx, transports, item)
 	}
@@ -293,6 +310,7 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 		return false, nil
 	}
 
+	previous := e.latest
 	e.pendingHash = item.Hash
 	e.mu.Unlock()
 
@@ -300,9 +318,15 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	superseded := !e.pendingEcho && e.latest != previous
 	e.pendingHash = ""
+	e.pendingEcho = false
 	if err != nil {
 		return false, err
+	}
+	e.stats.ReceivedCount++
+	if superseded {
+		return true, nil
 	}
 	e.lastAppliedHash = item.Hash
 	e.lastAppliedAt = time.Now()
@@ -310,7 +334,6 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	e.lastWasContinuity = false
 	e.latest = item
 	e.notifySubscribersLocked(item)
-	e.stats.ReceivedCount++
 	e.stats.LastSyncAt = e.lastAppliedAt
 	e.stats.LastOrigin = item.OriginName
 	e.stats.LastKind = string(item.Kind)
