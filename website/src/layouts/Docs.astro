@@ -37,9 +37,9 @@ const path = Astro.url.pathname.replace(/\/?$/, '/');
   @reference "../styles/global.css";
   article :global(section) { @apply mt-12 space-y-4; }
   article :global(section :is(p, ol, dd)) { @apply text-muted; }
-  article :global(a) { @apply text-link; }
-  article :global(:is(p, li, dt, dd) code) { @apply wrap-anywhere text-[13px] text-ink; }
-  article :global(ol) { @apply list-decimal space-y-3 pl-5 marker:font-mono marker:text-xs; }
-  article :global(li) { @apply pl-1; }
-  article :global(strong) { @apply font-medium text-ink; }
+  article :global(section a) { @apply text-link; }
+  article :global(section :is(p, li, dt, dd) code) { @apply wrap-anywhere text-[13px] text-ink; }
+  article :global(section ol) { @apply list-decimal space-y-3 pl-5 marker:font-mono marker:text-xs; }
+  article :global(section li) { @apply pl-1; }
+  article :global(section strong) { @apply font-medium text-ink; }
 </style>
