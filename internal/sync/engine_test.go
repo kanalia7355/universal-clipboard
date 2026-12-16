@@ -27,6 +27,8 @@ func TestFailedRemoteWriteCanBeRetried(t *testing.T) {
 	engine.handleLocalEvent(ctx, clipboard.ChangeEvent{Item: &protocol.ClipboardItem{
 		Kind: protocol.KindText, Data: []byte("original"),
 	}})
+	var sent recordedCopies
+	engine.AddTransport(&sent)
 	before := engine.Stats()
 	updates, unsubscribe := engine.Subscribe()
 	defer unsubscribe()
@@ -38,6 +40,9 @@ func TestFailedRemoteWriteCanBeRetried(t *testing.T) {
 		}
 		if stats := engine.Stats(); stats != before {
 			t.Errorf("stats changed before a successful write: %+v", stats)
+		}
+		if len(sent) != 0 {
+			t.Errorf("published %q before a successful write", sent)
 		}
 		select {
 		case item := <-updates:
@@ -72,6 +77,9 @@ func TestFailedRemoteWriteCanBeRetried(t *testing.T) {
 	}
 	if stats := engine.Stats(); stats.ReceivedCount != 1 || stats.SentCount != before.SentCount || stats.SuppressedEchoes != 1 {
 		t.Errorf("unexpected stats after retry and echo: %+v", stats)
+	}
+	if len(sent) != 1 || sent[0] != "from phone" {
+		t.Errorf("published %q, want the retry exactly once", sent)
 	}
 	if n := len(updates); n != 1 || (<-updates).ID != item.ID {
 		t.Errorf("expected one notification for the retried item, got %d updates", n)
@@ -197,5 +205,26 @@ func TestRemoteWriteLandsAfterLocalCopy(t *testing.T) {
 	engine.handleLocalEvent(ctx, <-backend.ch)
 	if stats := engine.Stats(); stats.SentCount != 1 || stats.ReceivedCount != 1 || stats.SuppressedEchoes != 1 {
 		t.Errorf("unexpected stats after delayed echo: %+v", stats)
+	}
+}
+
+func TestRecoveredWritePanicDoesNotSuppressLocalCopy(t *testing.T) {
+	backend := &writeBackend{mockBackend: newMockBackend("test")}
+	engine := NewEngine(config.Default(), backend, nil)
+	backend.write = func(context.Context, *protocol.ClipboardItem) error {
+		panic("backend failed")
+	}
+	func() {
+		defer func() {
+			if recover() != "backend failed" {
+				t.Fatal("expected backend panic")
+			}
+		}()
+		engine.HandleRemoteItem(t.Context(), &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("copy")}, false)
+	}()
+	backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("copy")})
+	engine.handleLocalEvent(t.Context(), <-backend.ch)
+	if stats := engine.Stats(); stats.SentCount != 1 || stats.ReceivedCount != 0 {
+		t.Errorf("unexpected stats after recovered panic: %+v", stats)
 	}
 }

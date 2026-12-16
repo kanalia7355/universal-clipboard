@@ -280,7 +280,7 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 	return true, nil
 }
 
-func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardItem) (bool, error) {
+func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardItem) (applied bool, err error) {
 	if item == nil || len(item.Data) == 0 || (item.OriginID != "" && item.OriginID == e.cfg.DeviceID) {
 		return false, nil
 	}
@@ -313,27 +313,33 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	e.pendingHash = item.Hash
 	e.mu.Unlock()
 
-	err := e.backend.Write(ctx, item)
-
-	e.mu.Lock()
-	if err == nil && e.latest != previous && e.pendingHash != "" && !e.pendingEcho {
-		local := e.latest
-		e.mu.Unlock()
-		if e.clipboardMatches(ctx, item.Hash) {
-			previous = local
-		}
-		e.mu.Lock()
+	defer func() { e.finishRemoteWrite(item, previous, applied) }()
+	if err := e.backend.Write(ctx, item); err != nil {
+		return false, err
 	}
+
+	e.mu.RLock()
+	local := e.latest
+	checkClipboard := local != previous && e.pendingHash != "" && !e.pendingEcho
+	e.mu.RUnlock()
+	if checkClipboard && e.clipboardMatches(ctx, item.Hash) {
+		previous = local
+	}
+	return true, nil
+}
+
+func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, applied bool) {
+	e.mu.Lock()
 	defer e.mu.Unlock()
 	superseded := e.pendingHash == "" || (!e.pendingEcho && e.latest != previous)
 	e.pendingHash = ""
 	e.pendingEcho = false
-	if err != nil {
-		return false, err
+	if !applied {
+		return
 	}
 	e.stats.ReceivedCount++
 	if superseded {
-		return true, nil
+		return
 	}
 	e.lastAppliedHash = item.Hash
 	e.lastAppliedAt = time.Now()
@@ -345,7 +351,6 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	e.stats.LastOrigin = item.OriginName
 	e.stats.LastKind = string(item.Kind)
 	e.stats.LastBytes = len(item.Data)
-	return true, nil
 }
 
 func (e *Engine) clipboardMatches(ctx context.Context, hash string) bool {
