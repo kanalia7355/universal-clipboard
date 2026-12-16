@@ -21,6 +21,7 @@ import (
 // so cross-compiled darwin binaries work out of the box even without Xcode or Go on the Mac.
 type darwinNoCgoBackend struct {
 	FileCache
+	ImageWrite
 	Snapshots
 	opts Options
 
@@ -369,6 +370,9 @@ func (b *darwinNoCgoBackend) Write(ctx context.Context, item *protocol.Clipboard
 		string(item.Kind), item.MIMEType, filepath.Clean(payloadPath), htmlPath).Output()
 	if err != nil {
 		return err
+	}
+	if item.Kind == protocol.KindImage && item.MIMEType != "image/jpeg" && item.MIMEType != "image/gif" && item.MIMEType != "image/png" {
+		b.RecordPNG(item.Hash, item.Data)
 	}
 	if cc, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil {
 		b.lastChangeCount = cc

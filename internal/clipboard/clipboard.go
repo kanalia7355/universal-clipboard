@@ -96,6 +96,24 @@ func SanitizeFilename(name string) string {
 	return out
 }
 
+type ImageWrite struct {
+	converted atomic.Pointer[imageHashes]
+}
+
+type imageHashes struct {
+	source string
+	png    string
+}
+
+func (w *ImageWrite) RecordPNG(source string, data []byte) {
+	w.converted.Store(&imageHashes{source: source, png: protocol.ComputeHash(protocol.KindImage, "image/png", "", data)})
+}
+
+func (w *ImageWrite) MatchesPNG(source, png string) bool {
+	hashes := w.converted.Load()
+	return hashes != nil && hashes.source == source && hashes.png == png
+}
+
 type FileCache struct {
 	lastName atomic.Pointer[string]
 }

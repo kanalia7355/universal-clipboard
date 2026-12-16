@@ -18,6 +18,6 @@ typedef struct {
 long uclip_darwin_change_count(void);
 void uclip_darwin_read(int sync_images, int sync_files, int sync_remote, size_t max_bytes, UClipDarwinReadResult *out);
 void uclip_darwin_free_result(UClipDarwinReadResult *res);
-long uclip_darwin_write(const char *kind, const char *mime_type, const char *file_path, const char *html, const unsigned char *data, size_t data_len);
+long uclip_darwin_write(const char *kind, const char *mime_type, const char *file_path, const char *html, const unsigned char *data, size_t data_len, size_t max_bytes, UClipDarwinReadResult *converted);
 
 #endif

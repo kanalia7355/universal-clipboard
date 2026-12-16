@@ -14,6 +14,7 @@ import (
 
 type writeBackend struct {
 	clipboard.FileCache
+	clipboard.ImageWrite
 	*mockBackend
 	beforeRead func()
 	write      func(context.Context, *protocol.ClipboardItem) error
@@ -449,4 +450,43 @@ func TestSlowWatcherSnapshotCannotOvertakeReadback(t *testing.T) {
 			t.Errorf("older snapshot replaced newest: %v", got)
 		}
 	})
+}
+
+func TestConvertedRemoteImageDoesNotEcho(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		read string
+	}{
+		{"converted remote image", "converted"},
+		{"new local image", "different"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			backend := &writeBackend{mockBackend: newMockBackend("test")}
+			engine := NewEngine(config.Default(), backend, nil)
+			var sent recordedCopies
+			engine.AddTransport(&sent)
+			backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+				backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
+				engine.handleLocalEvent(ctx, <-backend.ch)
+				backend.RecordPNG(item.Hash, []byte("converted"))
+				return backend.mockBackend.Write(ctx, &protocol.ClipboardItem{
+					Kind: protocol.KindImage, MIMEType: "image/png", Data: []byte(tc.read),
+				})
+			}
+			remote := &protocol.ClipboardItem{Kind: protocol.KindImage, MIMEType: "image/webp", Data: []byte("webp")}
+			remote.Finalize("phone", "ios", "iPhone")
+			if ok, err := engine.HandleRemoteItem(ctx, remote, false); !ok || err != nil {
+				t.Fatalf("remote write returned %v, %v", ok, err)
+			}
+			engine.handleLocalEvent(ctx, <-backend.ch)
+			if tc.read == "converted" {
+				if len(sent) != 1 || sent[0] != "first" || engine.Latest().ID != remote.ID {
+					t.Errorf("converted image echoed, published %q, latest %v", sent, engine.Latest())
+				}
+			} else if len(sent) != 2 || sent[1] != "different" || string(engine.Latest().Data) != "different" {
+				t.Errorf("new local image lost, published %q, latest %v", sent, engine.Latest())
+			}
+		})
+	}
 }

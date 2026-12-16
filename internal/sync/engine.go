@@ -42,11 +42,14 @@ type Engine struct {
 	stats             EngineStats
 }
 
+type writtenImageSource interface{ MatchesPNG(source, png string) bool }
+
 type savedFileSource interface{ SavedFilename() string }
 
 type pendingWrite struct {
 	remote   *protocol.ClipboardItem
 	cache    savedFileSource
+	images   writtenImageSource
 	echoHash string
 	local    *protocol.ClipboardItem
 }
@@ -343,7 +346,8 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 
 	previous := e.latest
 	cache, _ := e.backend.(savedFileSource)
-	p := &pendingWrite{remote: item, cache: cache}
+	images, _ := e.backend.(writtenImageSource)
+	p := &pendingWrite{remote: item, cache: cache, images: images}
 	e.pending = p
 	e.mu.Unlock()
 
@@ -364,6 +368,9 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 func (p *pendingWrite) matches(current *protocol.ClipboardItem) bool {
 	if current.Hash == p.remote.Hash {
 		return true
+	}
+	if p.remote.Kind == protocol.KindImage && current.Kind == protocol.KindImage && p.images != nil {
+		return p.images.MatchesPNG(p.remote.Hash, current.Hash)
 	}
 	if runtime.GOOS == "windows" && p.remote.Kind == protocol.KindText && current.Kind == protocol.KindText {
 		return bytes.Equal(current.Data, bytes.ReplaceAll(p.remote.Data, []byte("\r\n"), []byte("\n")))

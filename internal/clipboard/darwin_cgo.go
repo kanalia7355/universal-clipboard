@@ -22,6 +22,7 @@ import (
 
 type darwinBackend struct {
 	FileCache
+	ImageWrite
 	Snapshots
 	opts Options
 
@@ -135,7 +136,12 @@ func (b *darwinBackend) Write(ctx context.Context, item *protocol.ClipboardItem)
 	if b.closed {
 		return nil
 	}
-	newCount := int64(C.uclip_darwin_write(cKind, cMime, cPath, cHTML, dataPtr, C.size_t(len(item.Data))))
+	var converted C.UClipDarwinReadResult
+	defer C.uclip_darwin_free_result(&converted)
+	newCount := int64(C.uclip_darwin_write(cKind, cMime, cPath, cHTML, dataPtr, C.size_t(len(item.Data)), C.size_t(b.opts.MaxBytes), &converted))
+	if converted.data != nil {
+		b.RecordPNG(item.Hash, unsafe.Slice((*byte)(unsafe.Pointer(converted.data)), int(converted.data_len)))
+	}
 	b.lastChangeCount = newCount
 	return nil
 }
