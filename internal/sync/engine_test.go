@@ -129,18 +129,20 @@ func (r *recordedCopies) Publish(_ context.Context, item *protocol.ClipboardItem
 
 func TestNewLocalCopyDuringRemoteWriteStaysCurrent(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		echo bool
+		name   string
+		echo   bool
+		recopy bool
 	}{
-		{"after watcher echo", true},
-		{"without watcher echo", false},
+		{"after watcher echo", true, true},
+		{"without watcher echo", false, false},
+		{"repeat without watcher echo", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			backend := &writeBackend{mockBackend: newMockBackend("test")}
 			engine := NewEngine(config.Default(), backend, nil)
 			local := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("local")}
-			if tc.echo {
+			if tc.recopy {
 				backend.SimulateUserCopy(local)
 				engine.handleLocalEvent(ctx, <-backend.ch)
 			}
@@ -226,5 +228,34 @@ func TestRecoveredWritePanicDoesNotSuppressLocalCopy(t *testing.T) {
 	engine.handleLocalEvent(t.Context(), <-backend.ch)
 	if stats := engine.Stats(); stats.SentCount != 1 || stats.ReceivedCount != 0 {
 		t.Errorf("unexpected stats after recovered panic: %+v", stats)
+	}
+}
+
+func TestClipboardReadDuringRemoteWritePreservesUnseenLocalCopy(t *testing.T) {
+	ctx := t.Context()
+	backend := &writeBackend{mockBackend: newMockBackend("test")}
+	engine := NewEngine(config.Default(), backend, nil)
+	var sent recordedCopies
+	engine.AddTransport(&sent)
+	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+		if err := backend.mockBackend.Write(ctx, item); err != nil {
+			return err
+		}
+		<-backend.ch
+		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
+		engine.handleLocalEvent(ctx, <-backend.ch)
+		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("newest")})
+		<-backend.ch
+		return nil
+	}
+	remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}
+	if ok, err := engine.HandleRemoteItem(ctx, remote, true); !ok || err != nil {
+		t.Fatalf("remote write returned %v, %v", ok, err)
+	}
+	if got := engine.Latest(); got == nil || string(got.Data) != "newest" {
+		t.Errorf("latest = %v, want newest", got)
+	}
+	if len(sent) != 2 || sent[0] != "first" || sent[1] != "newest" {
+		t.Errorf("published %q, want first and newest", sent)
 	}
 }

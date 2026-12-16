@@ -27,8 +27,7 @@ type Engine struct {
 
 	remoteWrite       chan struct{}
 	mu                sync.RWMutex
-	pendingHash       string
-	pendingEcho       bool
+	pending           *pendingWrite
 	transports        []Transport
 	subscribers       map[chan *protocol.ClipboardItem]struct{}
 	latest            *protocol.ClipboardItem
@@ -39,6 +38,12 @@ type Engine struct {
 	preContinuityHash string
 	lastContinuityAt  time.Time
 	stats             EngineStats
+}
+
+type pendingWrite struct {
+	hash   string
+	echoed bool
+	local  *protocol.ClipboardItem
 }
 
 // EngineStats tracks runtime metrics for `uclip status`.
@@ -174,28 +179,26 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 		return
 	}
 
-	originOS := runtime.GOOS
-	originName := e.cfg.DeviceName
-	if item.ViaContinuity {
-		originOS = "ios"
-		originName = e.cfg.DeviceName + " (via Apple Universal Clipboard)"
-	}
-	item.Finalize(e.cfg.DeviceID, originOS, originName)
+	e.finalizeLocal(item)
 
 	e.mu.Lock()
 	// 1. Suppress echo of an item we just applied from a remote peer.
-	if item.Hash == e.pendingHash {
-		e.pendingEcho = true
-		e.stats.SuppressedEchoes++
-		e.mu.Unlock()
-		return
-	}
-	if e.pendingEcho {
-		e.lastLocalHash = e.pendingHash
-		e.lastAppliedHash = ""
-		e.lastWasContinuity = false
-		e.pendingHash = ""
-		e.pendingEcho = false
+	if p := e.pending; p != nil {
+		if item.Hash == p.hash {
+			p.echoed = true
+			p.local = nil
+			e.stats.SuppressedEchoes++
+			e.mu.Unlock()
+			return
+		}
+		if p.echoed {
+			e.lastLocalHash = p.hash
+			e.lastAppliedHash = ""
+			e.lastWasContinuity = false
+			e.pending = nil
+		} else {
+			p.local = item
+		}
 	}
 	if item.Hash == e.lastAppliedHash && time.Since(e.lastAppliedAt) < 15*time.Second {
 		e.stats.SuppressedEchoes++
@@ -220,6 +223,31 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 		return
 	}
 
+	e.recordLocalLocked(item)
+	transports := append([]Transport(nil), e.transports...)
+	e.mu.Unlock()
+
+	src := "local"
+	if item.ViaContinuity {
+		src = "iOS/Continuity"
+	}
+	e.logger.Printf("captured %s clipboard [%s %s, %d bytes, hash %.8s] -> broadcasting to %d transport(s)",
+		src, item.Kind, item.MIMEType, len(item.Data), item.Hash, len(transports))
+
+	e.broadcast(ctx, transports, item)
+}
+
+func (e *Engine) finalizeLocal(item *protocol.ClipboardItem) {
+	originOS := runtime.GOOS
+	originName := e.cfg.DeviceName
+	if item.ViaContinuity {
+		originOS = "ios"
+		originName = e.cfg.DeviceName + " (via Apple Universal Clipboard)"
+	}
+	item.Finalize(e.cfg.DeviceID, originOS, originName)
+}
+
+func (e *Engine) recordLocalLocked(item *protocol.ClipboardItem) {
 	prevHash := e.lastLocalHash
 	e.lastLocalHash = item.Hash
 	// After a new local copy, copying the preceding remote text again is
@@ -241,23 +269,12 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 	e.stats.LastOrigin = item.OriginName
 	e.stats.LastKind = string(item.Kind)
 	e.stats.LastBytes = len(item.Data)
-	transports := append([]Transport(nil), e.transports...)
-	e.mu.Unlock()
-
-	src := "local"
-	if item.ViaContinuity {
-		src = "iOS/Continuity"
-	}
-	e.logger.Printf("captured %s clipboard [%s %s, %d bytes, hash %.8s] -> broadcasting to %d transport(s)",
-		src, item.Kind, item.MIMEType, len(item.Data), item.Hash, len(transports))
-
-	e.broadcast(ctx, transports, item)
 }
 
 // HandleRemoteItem validates and applies an incoming clipboard update from a peer, relay, or iOS client.
 // If rebroadcast is true (e.g. direct iOS HTTP push), it also fans out to other peers.
 func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardItem, rebroadcast bool) (bool, error) {
-	applied, err := e.applyRemoteItem(ctx, item)
+	applied, local, err := e.applyRemoteItem(ctx, item)
 	if err != nil && ctx.Err() == nil {
 		e.logger.Printf("clipboard write error: %v", err)
 	}
@@ -268,6 +285,10 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 	e.logger.Printf("applied remote clipboard from %s (%s) [%s %s, %d bytes, hash %.8s]",
 		item.OriginName, item.OriginOS, item.Kind, item.MIMEType, len(item.Data), item.Hash)
 
+	if local != nil {
+		item = local
+		rebroadcast = true
+	}
 	if rebroadcast {
 		e.mu.RLock()
 		var transports []Transport
@@ -280,18 +301,18 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 	return true, nil
 }
 
-func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardItem) (applied bool, err error) {
+func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardItem) (applied bool, local *protocol.ClipboardItem, err error) {
 	if item == nil || len(item.Data) == 0 || (item.OriginID != "" && item.OriginID == e.cfg.DeviceID) {
-		return false, nil
+		return false, nil, nil
 	}
 	select {
 	case e.remoteWrite <- struct{}{}:
 		defer func() { <-e.remoteWrite }()
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return false, nil, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if item.Hash == "" {
 		item.Hash = protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
@@ -300,47 +321,71 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	e.mu.Lock()
 	if item.Hash == e.lastLocalHash || item.Hash == e.lastAppliedHash {
 		e.mu.Unlock()
-		return false, nil
+		return false, nil, nil
 	}
 	// Reject stale out-of-order updates (allow 500ms clock skew tolerance)
 	if e.latest != nil && item.Timestamp > 0 && e.latest.Timestamp > 0 &&
 		item.Timestamp+int64(500*time.Millisecond) < e.latest.Timestamp {
 		e.mu.Unlock()
-		return false, nil
+		return false, nil, nil
 	}
 
 	previous := e.latest
-	e.pendingHash = item.Hash
+	p := &pendingWrite{hash: item.Hash}
+	e.pending = p
 	e.mu.Unlock()
 
-	defer func() { e.finishRemoteWrite(item, previous, applied) }()
+	defer func() { local = e.finishRemoteWrite(item, previous, applied) }()
 	if err := e.backend.Write(ctx, item); err != nil {
-		return false, err
+		return false, nil, err
 	}
-
 	e.mu.RLock()
-	local := e.latest
-	checkClipboard := local != previous && e.pendingHash != "" && !e.pendingEcho
+	observed := p.local
 	e.mu.RUnlock()
-	if checkClipboard && e.clipboardMatches(ctx, item.Hash) {
-		previous = local
+	if observed != nil {
+		e.reconcileClipboard(ctx, p, observed)
 	}
-	return true, nil
+	return true, nil, nil
 }
 
-func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, applied bool) {
+func (e *Engine) reconcileClipboard(ctx context.Context, p *pendingWrite, observed *protocol.ClipboardItem) {
+	current, err := e.backend.Read(ctx)
+	if err != nil || current == nil || len(current.Data) == 0 {
+		return
+	}
+	e.finalizeLocal(current)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	superseded := e.pendingHash == "" || (!e.pendingEcho && e.latest != previous)
-	e.pendingHash = ""
-	e.pendingEcho = false
+	if p.local == observed {
+		p.local = current
+	}
+}
+
+func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, applied bool) *protocol.ClipboardItem {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p := e.pending
+	e.pending = nil
 	if !applied {
-		return
+		return nil
 	}
 	e.stats.ReceivedCount++
-	if superseded {
-		return
+	if p == nil {
+		return nil
 	}
+	if p.local != nil && p.local.Hash != item.Hash {
+		if e.latest != previous && e.lastLocalHash == p.local.Hash {
+			return nil
+		}
+		e.lastLocalHash = item.Hash
+		e.recordLocalLocked(p.local)
+		return p.local
+	}
+	e.recordRemoteLocked(item)
+	return nil
+}
+
+func (e *Engine) recordRemoteLocked(item *protocol.ClipboardItem) {
 	e.lastAppliedHash = item.Hash
 	e.lastAppliedAt = time.Now()
 	e.lastLocalHash = item.Hash
@@ -351,14 +396,6 @@ func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, appli
 	e.stats.LastOrigin = item.OriginName
 	e.stats.LastKind = string(item.Kind)
 	e.stats.LastBytes = len(item.Data)
-}
-
-func (e *Engine) clipboardMatches(ctx context.Context, hash string) bool {
-	current, err := e.backend.Read(ctx)
-	if err != nil || current == nil {
-		return false
-	}
-	return protocol.ComputeHash(current.Kind, current.MIMEType, current.Filename, current.Data) == hash
 }
 
 func (e *Engine) broadcast(ctx context.Context, transports []Transport, item *protocol.ClipboardItem) {
