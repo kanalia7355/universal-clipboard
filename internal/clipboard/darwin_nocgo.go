@@ -254,13 +254,13 @@ function run(argv) {
 `
 
 type jxaReadResponse struct {
-	Status        int    `json:"status"`
-	ChangeCount   int64  `json:"change_count"`
-	ViaContinuity bool   `json:"via_continuity"`
-	Kind          string `json:"kind"`
-	MIMEType      string `json:"mime_type"`
-	Filename      string `json:"filename"`
-	HTML          string `json:"html"`
+	Status        int         `json:"status"`
+	ChangeCount   json.Number `json:"change_count"`
+	ViaContinuity bool        `json:"via_continuity"`
+	Kind          string      `json:"kind"`
+	MIMEType      string      `json:"mime_type"`
+	Filename      string      `json:"filename"`
+	HTML          string      `json:"html"`
 }
 
 func (b *darwinNoCgoBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error) {
@@ -293,8 +293,12 @@ func (b *darwinNoCgoBackend) Read(ctx context.Context) (*protocol.ClipboardItem,
 	if err := json.Unmarshal([]byte(strings.TrimSpace(string(out))), &resp); err != nil {
 		return nil, err
 	}
+	count, err := resp.ChangeCount.Int64()
+	if err != nil {
+		return nil, fmt.Errorf("read pasteboard change count: %w", err)
+	}
 	b.mu.Lock()
-	b.lastChangeCount = resp.ChangeCount
+	b.lastChangeCount = count
 	b.mu.Unlock()
 	if resp.Status != 1 {
 		return nil, nil
