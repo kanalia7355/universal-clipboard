@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -119,6 +120,32 @@ func waitUSB(ctx context.Context, id string) (ios.DeviceEntry, error) {
 	}
 }
 
+func awaitTrust(ctx context.Context, pair func() error, prompt io.Writer) error {
+	timeout := time.After(2 * time.Minute)
+	locked := false
+	for {
+		err := pair()
+		if err == nil {
+			return nil
+		}
+		if strings.Contains(err.Error(), "PasswordProtected") {
+			if !locked {
+				fmt.Fprintln(prompt, "Unlock the iPhone to continue.")
+				locked = true
+			}
+		} else if !strings.Contains(err.Error(), "PairingDialog") {
+			return fmt.Errorf("pairing failed (%v). Unlock the iPhone and accept the Trust prompt", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timeout:
+			return errors.New("timed out waiting for the iPhone to be unlocked and trusted")
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func Pair(ctx context.Context, id string, wifi bool) (string, error) {
 	d, err := waitUSB(ctx, id)
 	if err != nil {
@@ -127,22 +154,8 @@ func Pair(ctx context.Context, id string, wifi bool) (string, error) {
 	fmt.Fprintln(os.Stderr, "Tap Trust on the iPhone if prompted.")
 	phone, err := ios.ConnectLockdownWithSession(d)
 	if err != nil {
-		timeout := time.After(2 * time.Minute)
-		for {
-			err = ios.Pair(d)
-			if err == nil {
-				break
-			}
-			if !strings.Contains(err.Error(), "PairingDialog") {
-				return "", errors.New("pairing failed. Unlock the iPhone and accept the Trust prompt")
-			}
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-timeout:
-				return "", errors.New("timed out waiting for Trust on the iPhone")
-			case <-time.After(time.Second):
-			}
+		if err := awaitTrust(ctx, func() error { return ios.Pair(d) }, os.Stderr); err != nil {
+			return "", err
 		}
 		phone, err = ios.ConnectLockdownWithSession(d)
 		if err != nil {
