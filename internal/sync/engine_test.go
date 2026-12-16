@@ -609,3 +609,81 @@ func TestInterruptedWriteSuppressesLateEchoButAllowsRetry(t *testing.T) {
 		t.Fatalf("retry returned %v, %v after %d writes", ok, err, backend.WriteCount())
 	}
 }
+
+func TestInterruptedWriteAllowsPreviousCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		early, remote bool
+	}{
+		{"local copy after late echo", false, false},
+		{"remote copy after late echo", false, true},
+		{"local copy after early echo", true, false},
+		{"remote copy after early echo", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			backend := &writeBackend{mockBackend: newMockBackend("test")}
+			engine := NewEngine(config.Default(), backend, nil)
+			backend.write = backend.mockBackend.Write
+			previous := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("previous")}
+			if ok, err := engine.HandleRemoteItem(ctx, previous, false); !ok || err != nil {
+				t.Fatalf("initial write returned %v, %v", ok, err)
+			}
+			engine.handleLocalEvent(ctx, <-backend.ch)
+			updates, unsubscribe := engine.Subscribe()
+			defer unsubscribe()
+			backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+				if err := backend.mockBackend.Write(ctx, item); err != nil {
+					return err
+				}
+				if tc.early {
+					engine.handleLocalEvent(ctx, <-backend.ch)
+				}
+				return clipboard.ErrWriteUncertain
+			}
+			if ok, err := engine.HandleRemoteItem(ctx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("interrupted")}, false); ok || !errors.Is(err, clipboard.ErrWriteUncertain) {
+				t.Fatalf("interrupted write returned %v, %v", ok, err)
+			}
+			if !tc.early {
+				engine.handleLocalEvent(ctx, <-backend.ch)
+			}
+			if tc.remote {
+				backend.write = backend.mockBackend.Write
+				if ok, err := engine.HandleRemoteItem(ctx, previous, false); !ok || err != nil {
+					t.Fatalf("reapplying previous text returned %v, %v", ok, err)
+				}
+			} else {
+				backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("previous")})
+				engine.handleLocalEvent(ctx, <-backend.ch)
+			}
+			if len(updates) != 1 || string((<-updates).Data) != "previous" {
+				t.Fatal("expected exactly one update for the repeated text")
+			}
+		})
+	}
+}
+
+func TestInterruptedFileWriteRecognizesSavedName(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	backend := &writeBackend{mockBackend: newMockBackend("test")}
+	engine := NewEngine(config.Default(), backend, nil)
+	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+		path, err := backend.Save(dir, item.Filename, item.Data)
+		if err != nil {
+			return err
+		}
+		backend.SimulateUserCopy(&protocol.ClipboardItem{
+			Kind: protocol.KindFile, Filename: filepath.Base(path), MIMEType: "application/pdf", Data: item.Data,
+		})
+		return clipboard.ErrWriteUncertain
+	}
+	file := &protocol.ClipboardItem{Kind: protocol.KindFile, Filename: "résumé.pdf", Data: []byte("pdf")}
+	if ok, err := engine.HandleRemoteItem(ctx, file, false); ok || !errors.Is(err, clipboard.ErrWriteUncertain) {
+		t.Fatalf("interrupted file write returned %v, %v", ok, err)
+	}
+	engine.handleLocalEvent(ctx, <-backend.ch)
+	if engine.Latest() != nil || engine.Stats().SentCount != 0 {
+		t.Fatal("published the renamed file after an interrupted write")
+	}
+}

@@ -199,15 +199,9 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 		return
 	}
 	// 1. Suppress echo of an item we just applied from a remote peer.
-	if e.uncertainHash != "" {
-		uncertain := e.uncertainHash
-		e.uncertainHash = ""
-		images, _ := e.backend.(writtenImageSource)
-		if time.Now().Before(e.uncertainUntil) && (item.Hash == uncertain || images != nil && images.MatchesPNG(uncertain, item.Hash)) {
-			e.stats.SuppressedEchoes++
-			e.mu.Unlock()
-			return
-		}
+	if e.consumeUncertainEchoLocked(item) {
+		e.mu.Unlock()
+		return
 	}
 	if p := e.pending; p != nil {
 		if p.matches(item) {
@@ -405,6 +399,34 @@ func (p *pendingWrite) matches(current *protocol.ClipboardItem) bool {
 	return current.Filename == clipboard.SanitizeFilename(p.remote.Filename)
 }
 
+func echoIdentity(item *protocol.ClipboardItem, filename string) string {
+	if item.Kind == protocol.KindFile {
+		return protocol.ComputeHash(item.Kind, "", filename, item.Data)
+	}
+	return item.Hash
+}
+
+func (e *Engine) consumeUncertainEchoLocked(item *protocol.ClipboardItem) bool {
+	hash := e.uncertainHash
+	e.uncertainHash = ""
+	if hash == "" || time.Now().After(e.uncertainUntil) {
+		return false
+	}
+	images, _ := e.backend.(writtenImageSource)
+	if echoIdentity(item, item.Filename) != hash && (images == nil || !images.MatchesPNG(hash, item.Hash)) {
+		return false
+	}
+	e.observeInterruptedWriteLocked()
+	return true
+}
+
+func (e *Engine) observeInterruptedWriteLocked() {
+	e.lastLocalHash = ""
+	e.lastAppliedHash = ""
+	e.lastWasContinuity = false
+	e.stats.SuppressedEchoes++
+}
+
 func (e *Engine) acceptSnapshotLocked(sequence uint64) bool {
 	if sequence == 0 {
 		return true
@@ -433,11 +455,17 @@ func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, appli
 	p := e.pending
 	e.pending = nil
 	if !applied {
-		if errors.Is(err, clipboard.ErrWriteUncertain) {
-			if p != nil && p.echo == nil {
-				e.uncertainHash = item.Hash
-				e.uncertainUntil = time.Now().Add(15 * time.Second)
+		if errors.Is(err, clipboard.ErrWriteUncertain) && p != nil {
+			if p.echo != nil {
+				e.observeInterruptedWriteLocked()
+				return nil
 			}
+			filename := item.Filename
+			if item.Kind == protocol.KindFile && p.cache != nil {
+				filename = p.cache.SavedFilename()
+			}
+			e.uncertainHash = echoIdentity(item, filename)
+			e.uncertainUntil = time.Now().Add(15 * time.Second)
 			return nil
 		}
 		if err != nil && p != nil && p.echo != nil && p.echo.Hash != e.lastLocalHash {
