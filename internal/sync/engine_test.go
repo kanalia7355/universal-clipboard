@@ -13,7 +13,15 @@ import (
 
 type writeBackend struct {
 	*mockBackend
-	write func(context.Context, *protocol.ClipboardItem) error
+	beforeRead func()
+	write      func(context.Context, *protocol.ClipboardItem) error
+}
+
+func (b *writeBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error) {
+	if b.beforeRead != nil {
+		b.beforeRead()
+	}
+	return b.mockBackend.Read(ctx)
 }
 
 func (b *writeBackend) Write(ctx context.Context, item *protocol.ClipboardItem) error {
@@ -122,7 +130,10 @@ type recordedCopies []string
 
 func (r *recordedCopies) Name() string { return "recorder" }
 
-func (r *recordedCopies) Publish(_ context.Context, item *protocol.ClipboardItem) error {
+func (r *recordedCopies) Publish(ctx context.Context, item *protocol.ClipboardItem) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	*r = append(*r, string(item.Data))
 	return nil
 }
@@ -232,7 +243,8 @@ func TestRecoveredWritePanicDoesNotSuppressLocalCopy(t *testing.T) {
 }
 
 func TestClipboardReadDuringRemoteWritePreservesUnseenLocalCopy(t *testing.T) {
-	ctx := t.Context()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	backend := &writeBackend{mockBackend: newMockBackend("test")}
 	engine := NewEngine(config.Default(), backend, nil)
 	var sent recordedCopies
@@ -244,9 +256,15 @@ func TestClipboardReadDuringRemoteWritePreservesUnseenLocalCopy(t *testing.T) {
 		<-backend.ch
 		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
 		engine.handleLocalEvent(ctx, <-backend.ch)
+		return nil
+	}
+	backend.beforeRead = func() {
+		backend.beforeRead = nil
+		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("second")})
+		engine.handleLocalEvent(t.Context(), <-backend.ch)
 		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("newest")})
 		<-backend.ch
-		return nil
+		cancel()
 	}
 	remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}
 	if ok, err := engine.HandleRemoteItem(ctx, remote, true); !ok || err != nil {
@@ -255,7 +273,7 @@ func TestClipboardReadDuringRemoteWritePreservesUnseenLocalCopy(t *testing.T) {
 	if got := engine.Latest(); got == nil || string(got.Data) != "newest" {
 		t.Errorf("latest = %v, want newest", got)
 	}
-	if len(sent) != 2 || sent[0] != "first" || sent[1] != "newest" {
-		t.Errorf("published %q, want first and newest", sent)
+	if len(sent) != 3 || sent[0] != "first" || sent[1] != "second" || sent[2] != "newest" {
+		t.Errorf("published %q, want first, second and newest", sent)
 	}
 }

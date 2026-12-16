@@ -287,6 +287,7 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 		item.OriginName, item.OriginOS, item.Kind, item.MIMEType, len(item.Data), item.Hash)
 
 	if local != nil {
+		ctx = context.WithoutCancel(ctx)
 		item = local
 		rebroadcast = true
 	}
@@ -350,20 +351,27 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 }
 
 func (e *Engine) reconcileClipboard(ctx context.Context, p *pendingWrite, observed *protocol.ClipboardItem) {
-	current, err := e.backend.Read(ctx)
-	if err != nil || current == nil || len(current.Data) == 0 {
-		return
-	}
-	if runtime.GOOS == "windows" && p.remote.Kind == protocol.KindText && current.Kind == protocol.KindText &&
-		bytes.Equal(current.Data, bytes.ReplaceAll(p.remote.Data, []byte("\r\n"), []byte("\n"))) {
-		current = nil
-	} else {
-		e.finalizeLocal(current)
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if p.local == observed {
-		p.local = current
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	for observed != nil && ctx.Err() == nil {
+		current, err := e.backend.Read(ctx)
+		if err != nil || current == nil || len(current.Data) == 0 {
+			return
+		}
+		if runtime.GOOS == "windows" && p.remote.Kind == protocol.KindText && current.Kind == protocol.KindText &&
+			bytes.Equal(current.Data, bytes.ReplaceAll(p.remote.Data, []byte("\r\n"), []byte("\n"))) {
+			current = nil
+		} else {
+			e.finalizeLocal(current)
+		}
+		e.mu.Lock()
+		if p.local == observed {
+			p.local = current
+			e.mu.Unlock()
+			return
+		}
+		observed = p.local
+		e.mu.Unlock()
 	}
 }
 
