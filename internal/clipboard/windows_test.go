@@ -289,3 +289,18 @@ func TestWindowsChangeWhileClipboardBusyIsReportedOnce(t *testing.T) {
 		t.Fatalf("change read while busy was reported again as %q", item.Data)
 	}
 }
+
+func TestWindowsReadAllowsRecopyOfRemoteText(t *testing.T) {
+	b := disposableClipboard(t)
+	if err := b.Write(t.Context(), &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}); err != nil {
+		t.Fatal(err)
+	}
+	copyFromAnotherApp(t, "local", nil)
+	if got := readText(t, b); got != "local" {
+		t.Fatalf("read %q, want local", got)
+	}
+	copyFromAnotherApp(t, "remote", nil)
+	if got := b.next(t.Context()); got == nil || string(got.Data) != "remote" {
+		t.Fatalf("intentional re-copy was lost: %v", got)
+	}
+}

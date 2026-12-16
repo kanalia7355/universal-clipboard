@@ -249,7 +249,11 @@ func flagSet(format uintptr) bool {
 func (b *windowsBackend) Read(ctx context.Context) (*protocol.ClipboardItem, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.read(ctx)
+	item, err := b.read(ctx)
+	if err == nil {
+		b.written = ""
+	}
+	return item, err
 }
 
 func (b *windowsBackend) read(ctx context.Context) (*protocol.ClipboardItem, error) {

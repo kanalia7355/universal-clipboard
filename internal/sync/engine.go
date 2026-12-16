@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"bytes"
 	"context"
 	"log"
 	"runtime"
@@ -41,7 +42,7 @@ type Engine struct {
 }
 
 type pendingWrite struct {
-	hash   string
+	remote *protocol.ClipboardItem
 	echoed bool
 	local  *protocol.ClipboardItem
 }
@@ -184,7 +185,7 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 	e.mu.Lock()
 	// 1. Suppress echo of an item we just applied from a remote peer.
 	if p := e.pending; p != nil {
-		if item.Hash == p.hash {
+		if item.Hash == p.remote.Hash {
 			p.echoed = true
 			p.local = nil
 			e.stats.SuppressedEchoes++
@@ -192,7 +193,7 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 			return
 		}
 		if p.echoed {
-			e.lastLocalHash = p.hash
+			e.lastLocalHash = p.remote.Hash
 			e.lastAppliedHash = ""
 			e.lastWasContinuity = false
 			e.pending = nil
@@ -331,7 +332,7 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	}
 
 	previous := e.latest
-	p := &pendingWrite{hash: item.Hash}
+	p := &pendingWrite{remote: item}
 	e.pending = p
 	e.mu.Unlock()
 
@@ -353,7 +354,12 @@ func (e *Engine) reconcileClipboard(ctx context.Context, p *pendingWrite, observ
 	if err != nil || current == nil || len(current.Data) == 0 {
 		return
 	}
-	e.finalizeLocal(current)
+	if runtime.GOOS == "windows" && p.remote.Kind == protocol.KindText && current.Kind == protocol.KindText &&
+		bytes.Equal(current.Data, bytes.ReplaceAll(p.remote.Data, []byte("\r\n"), []byte("\n"))) {
+		current = nil
+	} else {
+		e.finalizeLocal(current)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if p.local == observed {
