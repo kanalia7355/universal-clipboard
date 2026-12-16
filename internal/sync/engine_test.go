@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/narasaka/universal-clipboard/internal/clipboard"
 	"github.com/narasaka/universal-clipboard/internal/config"
@@ -38,8 +39,8 @@ func TestFailedRemoteWriteCanBeRetried(t *testing.T) {
 	engine.handleLocalEvent(ctx, clipboard.ChangeEvent{Item: &protocol.ClipboardItem{
 		Kind: protocol.KindText, Data: []byte("original"),
 	}})
-	var sent recordedCopies
-	engine.AddTransport(&sent)
+	sent := make(recordedCopies, 8)
+	engine.AddTransport(sent)
 	before := engine.Stats()
 	updates, unsubscribe := engine.Subscribe()
 	defer unsubscribe()
@@ -52,9 +53,7 @@ func TestFailedRemoteWriteCanBeRetried(t *testing.T) {
 		if stats := engine.Stats(); stats != before {
 			t.Errorf("stats changed before a successful write: %+v", stats)
 		}
-		if len(sent) != 0 {
-			t.Errorf("published %q before a successful write", sent)
-		}
+		sent.expect(t)
 		select {
 		case item := <-updates:
 			t.Errorf("subscriber received %q before a successful write", item.Data)
@@ -89,9 +88,7 @@ func TestFailedRemoteWriteCanBeRetried(t *testing.T) {
 	if stats := engine.Stats(); stats.ReceivedCount != 1 || stats.SentCount != before.SentCount || stats.SuppressedEchoes != 1 {
 		t.Errorf("unexpected stats after retry and echo: %+v", stats)
 	}
-	if len(sent) != 1 || sent[0] != "from phone" {
-		t.Errorf("published %q, want the retry exactly once", sent)
-	}
+	sent.expect(t, "from phone")
 	if n := len(updates); n != 1 || (<-updates).ID != item.ID {
 		t.Errorf("expected one notification for the retried item, got %d updates", n)
 	}
@@ -129,16 +126,35 @@ func TestConcurrentRetryWaitsForFailedWrite(t *testing.T) {
 	})
 }
 
-type recordedCopies []string
+type recordedCopies chan string
 
-func (r *recordedCopies) Name() string { return "recorder" }
+func (r recordedCopies) Name() string { return "recorder" }
 
-func (r *recordedCopies) Publish(ctx context.Context, item *protocol.ClipboardItem) error {
+func (r recordedCopies) Publish(ctx context.Context, item *protocol.ClipboardItem) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	*r = append(*r, string(item.Data))
+	r <- string(item.Data)
 	return nil
+}
+
+func (r recordedCopies) expect(t *testing.T, want ...string) {
+	t.Helper()
+	for _, expected := range want {
+		select {
+		case got := <-r:
+			if got != expected {
+				t.Fatalf("published %q, want %q", got, expected)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing publication of %q", expected)
+		}
+	}
+	select {
+	case extra := <-r:
+		t.Fatalf("unexpected publication of %q", extra)
+	default:
+	}
 }
 
 func TestNewLocalCopyDuringRemoteWriteStaysCurrent(t *testing.T) {
@@ -160,8 +176,8 @@ func TestNewLocalCopyDuringRemoteWriteStaysCurrent(t *testing.T) {
 				backend.SimulateUserCopy(local)
 				engine.handleLocalEvent(ctx, <-backend.ch)
 			}
-			var sent recordedCopies
-			engine.AddTransport(&sent)
+			sent := make(recordedCopies, 8)
+			engine.AddTransport(sent)
 			updates, unsubscribe := engine.Subscribe()
 			defer unsubscribe()
 
@@ -187,9 +203,7 @@ func TestNewLocalCopyDuringRemoteWriteStaysCurrent(t *testing.T) {
 			if n := len(updates); n != 1 || string((<-updates).Data) != "local" {
 				t.Errorf("want only the newer local copy, got %d updates", n)
 			}
-			if len(sent) != 1 || sent[0] != "local" {
-				t.Errorf("published %q, want only the newer local copy", sent)
-			}
+			sent.expect(t, "local")
 			if stats := engine.Stats(); stats.ReceivedCount != 1 || stats.LastOrigin == remote.OriginName {
 				t.Errorf("unexpected stats after local copy: %+v", stats)
 			}
@@ -250,8 +264,8 @@ func TestClipboardReadDuringRemoteWritePreservesUnseenLocalCopy(t *testing.T) {
 	defer cancel()
 	backend := &writeBackend{mockBackend: newMockBackend("test")}
 	engine := NewEngine(config.Default(), backend, nil)
-	var sent recordedCopies
-	engine.AddTransport(&sent)
+	sent := make(recordedCopies, 8)
+	engine.AddTransport(sent)
 	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
 		if err := backend.mockBackend.Write(ctx, item); err != nil {
 			return err
@@ -276,17 +290,15 @@ func TestClipboardReadDuringRemoteWritePreservesUnseenLocalCopy(t *testing.T) {
 	if got := engine.Latest(); got == nil || string(got.Data) != "newest" {
 		t.Errorf("latest = %v, want newest", got)
 	}
-	if len(sent) != 3 || sent[0] != "first" || sent[1] != "second" || sent[2] != "newest" {
-		t.Errorf("published %q, want first, second and newest", sent)
-	}
+	sent.expect(t, "first", "second", "newest")
 }
 
 func TestQueuedEchoCannotDiscardNewerReadback(t *testing.T) {
 	ctx := t.Context()
 	backend := &writeBackend{mockBackend: newMockBackend("test")}
 	engine := NewEngine(config.Default(), backend, nil)
-	var sent recordedCopies
-	engine.AddTransport(&sent)
+	sent := make(recordedCopies, 8)
+	engine.AddTransport(sent)
 	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
 		backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
 		engine.handleLocalEvent(ctx, <-backend.ch)
@@ -313,17 +325,15 @@ func TestQueuedEchoCannotDiscardNewerReadback(t *testing.T) {
 	if got := engine.Latest(); got == nil || string(got.Data) != "newest" {
 		t.Errorf("latest = %v, want newest", got)
 	}
-	if len(sent) != 2 || sent[0] != "first" || sent[1] != "newest" {
-		t.Errorf("published %q, want first and newest", sent)
-	}
+	sent.expect(t, "first", "newest")
 }
 
 func TestQueuedLocalCopyCannotReplaceNewerReadback(t *testing.T) {
 	ctx := t.Context()
 	backend := &writeBackend{mockBackend: newMockBackend("test")}
 	engine := NewEngine(config.Default(), backend, nil)
-	var sent recordedCopies
-	engine.AddTransport(&sent)
+	sent := make(recordedCopies, 8)
+	engine.AddTransport(sent)
 	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
 		if err := backend.mockBackend.Write(ctx, item); err != nil {
 			return err
@@ -346,9 +356,7 @@ func TestQueuedLocalCopyCannotReplaceNewerReadback(t *testing.T) {
 	if got := engine.Latest(); got == nil || string(got.Data) != "newest" {
 		t.Errorf("latest = %v, want newest", got)
 	}
-	if len(sent) != 2 || sent[0] != "first" || sent[1] != "newest" {
-		t.Errorf("published %q, want first and newest", sent)
-	}
+	sent.expect(t, "first", "newest")
 }
 
 func TestRemoteFileReadback(t *testing.T) {
@@ -368,8 +376,8 @@ func TestRemoteFileReadback(t *testing.T) {
 			ctx := t.Context()
 			backend := &writeBackend{mockBackend: newMockBackend("test")}
 			engine := NewEngine(config.Default(), backend, nil)
-			var sent recordedCopies
-			engine.AddTransport(&sent)
+			sent := make(recordedCopies, 8)
+			engine.AddTransport(sent)
 			backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
 				backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("local")})
 				engine.handleLocalEvent(ctx, <-backend.ch)
@@ -395,11 +403,12 @@ func TestRemoteFileReadback(t *testing.T) {
 			}
 			engine.handleLocalEvent(ctx, <-backend.ch)
 			if tc.wantLocal {
-				if len(sent) != 2 || sent[1] != "pdf" || engine.Latest().Filename != tc.filename {
-					t.Errorf("missing local file %q, published %q", tc.filename, sent)
+				sent.expect(t, "local", "pdf")
+				if engine.Latest().Filename != tc.filename {
+					t.Errorf("missing local file %q", tc.filename)
 				}
-			} else if len(sent) != 1 || sent[0] != "local" {
-				t.Errorf("published %q, want only the local copy", sent)
+			} else {
+				sent.expect(t, "local")
 			}
 		})
 	}
@@ -464,8 +473,8 @@ func TestConvertedRemoteImageDoesNotEcho(t *testing.T) {
 			ctx := t.Context()
 			backend := &writeBackend{mockBackend: newMockBackend("test")}
 			engine := NewEngine(config.Default(), backend, nil)
-			var sent recordedCopies
-			engine.AddTransport(&sent)
+			sent := make(recordedCopies, 8)
+			engine.AddTransport(sent)
 			backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
 				backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
 				engine.handleLocalEvent(ctx, <-backend.ch)
@@ -481,12 +490,122 @@ func TestConvertedRemoteImageDoesNotEcho(t *testing.T) {
 			}
 			engine.handleLocalEvent(ctx, <-backend.ch)
 			if tc.read == "converted" {
-				if len(sent) != 1 || sent[0] != "first" || engine.Latest().ID != remote.ID {
-					t.Errorf("converted image echoed, published %q, latest %v", sent, engine.Latest())
+				sent.expect(t, "first")
+				if engine.Latest().ID != remote.ID {
+					t.Errorf("converted image echoed, latest %v", engine.Latest())
 				}
-			} else if len(sent) != 2 || sent[1] != "different" || string(engine.Latest().Data) != "different" {
-				t.Errorf("new local image lost, published %q, latest %v", sent, engine.Latest())
+			} else {
+				sent.expect(t, "first", "different")
+				if string(engine.Latest().Data) != "different" {
+					t.Errorf("new local image lost, latest %v", engine.Latest())
+				}
 			}
 		})
+	}
+}
+
+func TestMatchingLocalCopySurvivesRejectedRemoteWrite(t *testing.T) {
+	ctx := t.Context()
+	backend := &writeBackend{mockBackend: newMockBackend("test")}
+	engine := NewEngine(config.Default(), backend, nil)
+	sent := make(recordedCopies, 8)
+	engine.AddTransport(sent)
+	updates, unsubscribe := engine.Subscribe()
+	defer unsubscribe()
+	busy := errors.New("clipboard busy")
+	backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("same")})
+	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+		engine.handleLocalEvent(ctx, <-backend.ch)
+		return busy
+	}
+	remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("same")}
+	remote.Finalize("phone", "ios", "iPhone")
+	if ok, err := engine.HandleRemoteItem(ctx, remote, false); ok || !errors.Is(err, busy) {
+		t.Fatalf("failed write returned %v, %v", ok, err)
+	}
+	if got := engine.Latest(); got == nil || got.OriginID != engine.cfg.DeviceID || string(got.Data) != "same" {
+		t.Fatalf("lost local copy: %v", got)
+	}
+	if len(updates) != 1 || (<-updates).OriginID != engine.cfg.DeviceID || engine.Stats().ReceivedCount != 0 {
+		t.Fatal("expected only the local copy")
+	}
+	sent.expect(t, "same")
+}
+
+type slowPublication struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s slowPublication) Name() string { return "slow" }
+
+func (s slowPublication) Publish(ctx context.Context, item *protocol.ClipboardItem) error {
+	if string(item.Data) == "newest" {
+		close(s.started)
+		<-s.release
+	}
+	return nil
+}
+
+func TestRemoteAcknowledgmentDoesNotWaitForLocalPublication(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		backend := &writeBackend{mockBackend: newMockBackend("test")}
+		engine := NewEngine(config.Default(), backend, nil)
+		slow := slowPublication{make(chan struct{}), make(chan struct{})}
+		engine.AddTransport(slow)
+		backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+			backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
+			engine.handleLocalEvent(ctx, <-backend.ch)
+			backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("newest")})
+			<-backend.ch
+			return nil
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if ok, err := engine.HandleRemoteItem(ctx, &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}, false); !ok || err != nil {
+				t.Errorf("remote write returned %v, %v", ok, err)
+			}
+		}()
+		synctest.Wait()
+		defer close(slow.release)
+		select {
+		case <-slow.started:
+		default:
+			t.Fatal("newest local copy was never published")
+		}
+		select {
+		case <-done:
+		default:
+			t.Fatal("remote acknowledgment blocked on a slow peer")
+		}
+	})
+}
+
+func TestInterruptedWriteSuppressesLateEchoButAllowsRetry(t *testing.T) {
+	ctx := t.Context()
+	backend := &writeBackend{mockBackend: newMockBackend("test")}
+	engine := NewEngine(config.Default(), backend, nil)
+	updates, unsubscribe := engine.Subscribe()
+	defer unsubscribe()
+	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+		if err := backend.mockBackend.Write(ctx, item); err != nil {
+			return err
+		}
+		return clipboard.ErrWriteUncertain
+	}
+	remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("late")}
+	remote.Finalize("phone", "ios", "iPhone")
+	if ok, err := engine.HandleRemoteItem(ctx, remote, false); ok || !errors.Is(err, clipboard.ErrWriteUncertain) {
+		t.Fatalf("interrupted write returned %v, %v", ok, err)
+	}
+	engine.handleLocalEvent(ctx, <-backend.ch)
+	if engine.Latest() != nil || len(updates) != 0 || engine.Stats().ReceivedCount != 0 || engine.Stats().SentCount != 0 {
+		t.Fatal("late echo from an interrupted write was treated as a clipboard update")
+	}
+	backend.write = backend.mockBackend.Write
+	if ok, err := engine.HandleRemoteItem(ctx, remote, false); !ok || err != nil || backend.WriteCount() != 2 {
+		t.Fatalf("retry returned %v, %v after %d writes", ok, err, backend.WriteCount())
 	}
 }

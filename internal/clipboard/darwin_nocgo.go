@@ -371,17 +371,23 @@ func (b *darwinNoCgoBackend) Write(ctx context.Context, item *protocol.Clipboard
 
 	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(wctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaWriteScript,
-		string(item.Kind), item.MIMEType, filepath.Clean(payloadPath), htmlPath).Output()
-	if err != nil {
+	cmd := exec.CommandContext(wctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaWriteScript,
+		string(item.Kind), item.MIMEType, filepath.Clean(payloadPath), htmlPath)
+	out, err := cmd.Output()
+	if err != nil && cmd.Process == nil {
 		return err
 	}
 	if item.Kind == protocol.KindImage && item.MIMEType != "image/jpeg" && item.MIMEType != "image/gif" && item.MIMEType != "image/png" {
 		b.RecordPNG(item.Hash, item.Data)
 	}
-	if cc, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil {
-		b.lastChangeCount = cc
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrWriteUncertain, err)
 	}
+	cc, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrWriteUncertain, err)
+	}
+	b.lastChangeCount = cc
 	return nil
 }
 

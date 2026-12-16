@@ -3,6 +3,7 @@ package clipboard
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"mime"
 	"net/url"
@@ -59,6 +60,8 @@ func (s *Snapshots) Capture(ctx context.Context, read func(context.Context) (*pr
 	}
 	return s.NewChangeEvent(item), nil
 }
+
+var ErrWriteUncertain = errors.New("clipboard write outcome unknown")
 
 // Backend abstracts OS clipboard read/write/watch operations.
 type Backend interface {

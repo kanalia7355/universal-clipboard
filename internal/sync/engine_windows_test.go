@@ -13,8 +13,8 @@ import (
 func TestWindowsRemoteCRLFDoesNotEchoDuringLocalCopy(t *testing.T) {
 	backend := &writeBackend{mockBackend: newMockBackend("test")}
 	engine := NewEngine(config.Default(), backend, nil)
-	var sent recordedCopies
-	engine.AddTransport(&sent)
+	sent := make(recordedCopies, 8)
+	engine.AddTransport(sent)
 	backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
 		engine.handleLocalEvent(ctx, clipboard.ChangeEvent{Item: &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("local")}})
 		normalized := *item
@@ -25,7 +25,5 @@ func TestWindowsRemoteCRLFDoesNotEchoDuringLocalCopy(t *testing.T) {
 	if ok, err := engine.HandleRemoteItem(t.Context(), remote, false); !ok || err != nil {
 		t.Fatalf("remote write returned %v, %v", ok, err)
 	}
-	if len(sent) != 1 || sent[0] != "local" {
-		t.Errorf("published %q, want only the local copy", sent)
-	}
+	sent.expect(t, "local")
 }

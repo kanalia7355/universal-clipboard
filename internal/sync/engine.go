@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"runtime"
 	"sync"
@@ -30,6 +31,8 @@ type Engine struct {
 	mu                sync.RWMutex
 	pending           *pendingWrite
 	lastSequence      uint64
+	uncertainHash     string
+	uncertainUntil    time.Time
 	transports        []Transport
 	subscribers       map[chan *protocol.ClipboardItem]struct{}
 	latest            *protocol.ClipboardItem
@@ -47,11 +50,11 @@ type writtenImageSource interface{ MatchesPNG(source, png string) bool }
 type savedFileSource interface{ SavedFilename() string }
 
 type pendingWrite struct {
-	remote   *protocol.ClipboardItem
-	cache    savedFileSource
-	images   writtenImageSource
-	echoHash string
-	local    *protocol.ClipboardItem
+	remote *protocol.ClipboardItem
+	cache  savedFileSource
+	images writtenImageSource
+	echo   *protocol.ClipboardItem
+	local  *protocol.ClipboardItem
 }
 
 // EngineStats tracks runtime metrics for `uclip status`.
@@ -196,16 +199,26 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 		return
 	}
 	// 1. Suppress echo of an item we just applied from a remote peer.
-	if p := e.pending; p != nil {
-		if p.matches(item) {
-			p.echoHash = item.Hash
-			p.local = nil
+	if e.uncertainHash != "" {
+		uncertain := e.uncertainHash
+		e.uncertainHash = ""
+		images, _ := e.backend.(writtenImageSource)
+		if time.Now().Before(e.uncertainUntil) && (item.Hash == uncertain || images != nil && images.MatchesPNG(uncertain, item.Hash)) {
 			e.stats.SuppressedEchoes++
 			e.mu.Unlock()
 			return
 		}
-		if p.echoHash != "" {
-			e.lastLocalHash = p.echoHash
+	}
+	if p := e.pending; p != nil {
+		if p.matches(item) {
+			p.echo = item
+			p.local = nil
+			e.mu.Unlock()
+			return
+		}
+		if p.echo != nil {
+			e.stats.SuppressedEchoes++
+			e.lastLocalHash = p.echo.Hash
 			e.lastAppliedHash = ""
 			e.lastWasContinuity = false
 			e.pending = nil
@@ -291,6 +304,9 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 	if err != nil && ctx.Err() == nil {
 		e.logger.Printf("clipboard write error: %v", err)
 	}
+	if local != nil {
+		go e.broadcastLatest(context.WithoutCancel(ctx), local)
+	}
 	if !applied {
 		return false, err
 	}
@@ -298,21 +314,20 @@ func (e *Engine) HandleRemoteItem(ctx context.Context, item *protocol.ClipboardI
 	e.logger.Printf("applied remote clipboard from %s (%s) [%s %s, %d bytes, hash %.8s]",
 		item.OriginName, item.OriginOS, item.Kind, item.MIMEType, len(item.Data), item.Hash)
 
-	if local != nil {
-		ctx = context.WithoutCancel(ctx)
-		item = local
-		rebroadcast = true
-	}
-	if rebroadcast {
-		e.mu.RLock()
-		var transports []Transport
-		if e.latest == item {
-			transports = append(transports, e.transports...)
-		}
-		e.mu.RUnlock()
-		e.broadcast(ctx, transports, item)
+	if rebroadcast && local == nil {
+		e.broadcastLatest(ctx, item)
 	}
 	return true, nil
+}
+
+func (e *Engine) broadcastLatest(ctx context.Context, item *protocol.ClipboardItem) {
+	e.mu.RLock()
+	var transports []Transport
+	if e.latest == item {
+		transports = append(transports, e.transports...)
+	}
+	e.mu.RUnlock()
+	e.broadcast(ctx, transports, item)
 }
 
 func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardItem) (applied bool, local *protocol.ClipboardItem, err error) {
@@ -352,7 +367,7 @@ func (e *Engine) applyRemoteItem(ctx context.Context, item *protocol.ClipboardIt
 	e.mu.Unlock()
 
 	var readback clipboard.ChangeEvent
-	defer func() { local = e.finishRemoteWrite(item, previous, applied, readback) }()
+	defer func() { local = e.finishRemoteWrite(item, previous, applied, err, readback) }()
 	if err := e.backend.Write(ctx, item); err != nil {
 		return false, nil, err
 	}
@@ -412,15 +427,32 @@ func (e *Engine) readClipboard(ctx context.Context) clipboard.ChangeEvent {
 	return ev
 }
 
-func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, applied bool, readback clipboard.ChangeEvent) *protocol.ClipboardItem {
+func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, applied bool, err error, readback clipboard.ChangeEvent) *protocol.ClipboardItem {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	p := e.pending
 	e.pending = nil
 	if !applied {
+		if errors.Is(err, clipboard.ErrWriteUncertain) {
+			if p != nil && p.echo == nil {
+				e.uncertainHash = item.Hash
+				e.uncertainUntil = time.Now().Add(15 * time.Second)
+			}
+			return nil
+		}
+		if err != nil && p != nil && p.echo != nil && p.echo.Hash != e.lastLocalHash {
+			e.recordLocalLocked(p.echo)
+			return p.echo
+		}
 		return nil
 	}
+	e.uncertainHash = ""
 	e.stats.ReceivedCount++
+	echoHash := ""
+	if p != nil && p.echo != nil {
+		e.stats.SuppressedEchoes++
+		echoHash = p.echo.Hash
+	}
 	var local *protocol.ClipboardItem
 	if current := readback.Item; current != nil && e.acceptSnapshotLocked(readback.Sequence) {
 		if p != nil && p.matches(current) {
@@ -431,7 +463,7 @@ func (e *Engine) finishRemoteWrite(item, previous *protocol.ClipboardItem, appli
 	} else if p == nil {
 		return nil
 	} else if p.local == nil {
-		e.recordRemoteLocked(item, p.echoHash)
+		e.recordRemoteLocked(item, echoHash)
 		return nil
 	} else {
 		local = p.local
