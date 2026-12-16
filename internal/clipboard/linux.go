@@ -16,6 +16,7 @@ import (
 
 type linuxBackend struct {
 	FileCache
+	Snapshots
 	opts Options
 	x11  *xOwner
 	wl   wlOwner
@@ -200,7 +201,13 @@ func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
 		case <-ctx.Done():
 			return
 		case <-time.After(delay):
-			item, oversized, err := b.readX11(ctx)
+			var oversized bool
+			ev, err := b.Capture(ctx, func(ctx context.Context) (*protocol.ClipboardItem, error) {
+				item, large, err := b.readX11(ctx)
+				oversized = large
+				return item, err
+			})
+			item := ev.Item
 			delay = b.opts.PollInterval
 			if oversized {
 				// Even a successful text fallback can require the source to
@@ -213,7 +220,7 @@ func (b *linuxBackend) poll(ctx context.Context, ch chan<- ChangeEvent) {
 			item.Hash = protocol.ComputeHash(item.Kind, item.MIMEType, item.Filename, item.Data)
 			if item.Hash != last {
 				select {
-				case ch <- NewChangeEvent(item):
+				case ch <- ev:
 					last = item.Hash
 				case <-ctx.Done():
 					return

@@ -171,7 +171,8 @@ func (e *Engine) handleLocalEvent(ctx context.Context, ev clipboard.ChangeEvent)
 	item := ev.Item
 	if item == nil {
 		var err error
-		item, err = e.backend.Read(ctx)
+		ev, err = e.backend.Capture(ctx, e.backend.Read)
+		item = ev.Item
 		if err != nil {
 			e.logger.Printf("clipboard read error: %v", err)
 			return
@@ -385,16 +386,16 @@ func (e *Engine) reconcileClipboard(ctx context.Context, p *pendingWrite, observ
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	for observed != nil && ctx.Err() == nil {
-		sequence := clipboard.LatestSequence()
-		current, err := e.backend.Read(ctx)
+		ev, err := e.backend.Capture(ctx, e.backend.Read)
+		current := ev.Item
 		if err != nil || current == nil || len(current.Data) == 0 {
 			return
 		}
 		e.finalizeLocal(current)
 		own := p.matches(current)
 		e.mu.Lock()
-		if p.local == observed && clipboard.LatestSequence() == sequence {
-			e.lastReadback = sequence
+		if p.local == observed {
+			e.lastReadback = ev.Sequence
 			if own {
 				p.echoHash = current.Hash
 				p.local = nil

@@ -366,3 +366,50 @@ func TestRemoteFileReadback(t *testing.T) {
 		})
 	}
 }
+
+func TestSlowWatcherSnapshotCannotOvertakeReadback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		backend := &writeBackend{mockBackend: newMockBackend("test")}
+		engine := NewEngine(config.Default(), backend, nil)
+		release := make(chan struct{})
+		snapshot := make(chan clipboard.ChangeEvent, 1)
+		backend.write = func(ctx context.Context, item *protocol.ClipboardItem) error {
+			if err := backend.mockBackend.Write(ctx, item); err != nil {
+				return err
+			}
+			<-backend.ch
+			backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("first")})
+			engine.handleLocalEvent(ctx, <-backend.ch)
+			backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("older")})
+			<-backend.ch
+			captured := make(chan struct{})
+			go func() {
+				ev, _ := backend.Capture(ctx, func(ctx context.Context) (*protocol.ClipboardItem, error) {
+					item, err := backend.Read(ctx)
+					close(captured)
+					<-release
+					return item, err
+				})
+				snapshot <- ev
+			}()
+			<-captured
+			backend.SimulateUserCopy(&protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("newest")})
+			<-backend.ch
+			return nil
+		}
+		go func() {
+			remote := &protocol.ClipboardItem{Kind: protocol.KindText, Data: []byte("remote")}
+			if ok, err := engine.HandleRemoteItem(ctx, remote, false); !ok || err != nil {
+				t.Errorf("remote write returned %v, %v", ok, err)
+			}
+		}()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		engine.handleLocalEvent(ctx, <-snapshot)
+		if got := engine.Latest(); got == nil || string(got.Data) != "newest" {
+			t.Errorf("older snapshot replaced newest: %v", got)
+		}
+	})
+}

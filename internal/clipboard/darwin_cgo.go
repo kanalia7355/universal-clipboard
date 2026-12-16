@@ -22,6 +22,7 @@ import (
 
 type darwinBackend struct {
 	FileCache
+	Snapshots
 	opts Options
 
 	mu              sync.Mutex
@@ -158,12 +159,12 @@ func (b *darwinBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) {
 				if !changed {
 					continue
 				}
-				item, err := b.Read(ctx)
-				if err != nil || item == nil {
+				ev, err := b.Capture(ctx, b.Read)
+				if err != nil || ev.Item == nil {
 					continue
 				}
 				select {
-				case ch <- NewChangeEvent(item):
+				case ch <- ev:
 				default:
 				}
 			}

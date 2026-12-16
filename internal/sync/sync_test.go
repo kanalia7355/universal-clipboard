@@ -23,6 +23,7 @@ import (
 // mockBackend simulates a real OS clipboard (including firing a watch event on Write,
 // exactly like Wayland wl-paste --watch and macOS NSPasteboard.changeCount!).
 type mockBackend struct {
+	clipboard.Snapshots
 	name string
 
 	mu      sync.Mutex
@@ -80,7 +81,7 @@ func (m *mockBackend) SimulateUserCopy(item *protocol.ClipboardItem) {
 	cp.Data = append([]byte(nil), item.Data...)
 	m.current = &cp
 	m.mu.Unlock()
-	m.ch <- clipboard.NewChangeEvent(&cp)
+	m.ch <- m.NewChangeEvent(&cp)
 }
 
 func (m *mockBackend) WriteCount() int {

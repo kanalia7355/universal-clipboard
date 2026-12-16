@@ -88,6 +88,7 @@ func sequence() uint32 {
 }
 
 type windowsBackend struct {
+	Snapshots
 	opts    Options
 	markers privacyMarkers
 
@@ -363,12 +364,14 @@ func (b *windowsBackend) Watch(ctx context.Context) (<-chan ChangeEvent, error) 
 				return
 			case <-ticker.C:
 			}
-			item := b.next(ctx)
-			if item == nil {
+			ev, _ := b.Capture(ctx, func(ctx context.Context) (*protocol.ClipboardItem, error) {
+				return b.next(ctx), nil
+			})
+			if ev.Item == nil {
 				continue
 			}
 			select {
-			case ch <- NewChangeEvent(item):
+			case ch <- ev:
 			case <-ctx.Done():
 				return
 			}

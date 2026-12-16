@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -34,19 +35,35 @@ type ChangeEvent struct {
 	Sequence uint64
 }
 
-var changeSequence atomic.Uint64
-
-func NewChangeEvent(item *protocol.ClipboardItem) ChangeEvent {
-	return ChangeEvent{Item: item, Sequence: changeSequence.Add(1)}
+type Snapshots struct {
+	once     sync.Once
+	reading  chan struct{}
+	sequence atomic.Uint64
 }
 
-func LatestSequence() uint64 {
-	return changeSequence.Load()
+func (s *Snapshots) NewChangeEvent(item *protocol.ClipboardItem) ChangeEvent {
+	return ChangeEvent{Item: item, Sequence: s.sequence.Add(1)}
+}
+
+func (s *Snapshots) Capture(ctx context.Context, read func(context.Context) (*protocol.ClipboardItem, error)) (ChangeEvent, error) {
+	s.once.Do(func() { s.reading = make(chan struct{}, 1) })
+	select {
+	case s.reading <- struct{}{}:
+		defer func() { <-s.reading }()
+	case <-ctx.Done():
+		return ChangeEvent{}, ctx.Err()
+	}
+	item, err := read(ctx)
+	if err != nil || item == nil {
+		return ChangeEvent{}, err
+	}
+	return s.NewChangeEvent(item), nil
 }
 
 // Backend abstracts OS clipboard read/write/watch operations.
 type Backend interface {
 	Name() string
+	Capture(context.Context, func(context.Context) (*protocol.ClipboardItem, error)) (ChangeEvent, error)
 	Read(ctx context.Context) (*protocol.ClipboardItem, error)
 	Write(ctx context.Context, item *protocol.ClipboardItem) error
 	Watch(ctx context.Context) (<-chan ChangeEvent, error)
