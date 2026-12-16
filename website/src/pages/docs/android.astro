@@ -1,4 +1,5 @@
 ---
+import { docs } from '../../content';
 import Command from '../../components/Command.astro';
 import Docs from '../../layouts/Docs.astro';
 ---
@@ -6,7 +7,7 @@ import Docs from '../../layouts/Docs.astro';
 <Docs title="Android and Linux" description="Sync plain text with Android 10 or newer. UClip runs a temporary clipboard helper while connected. Direct USB sync works without installing adb.">
   <section id="permissions">
     <h2>Grant USB access on Linux</h2>
-    <p><a href="/docs/">Install UClip</a> first. On Arch or Omarchy, install <code>android-udev</code>. On Ubuntu or Fedora, the following rule grants your active desktop session access to USB devices that expose an Android debugging interface.</p>
+    <p><a href={docs}>Install UClip</a> first. On Arch or Omarchy, install <code>android-udev</code>. On Ubuntu or Fedora, the following rule grants your active desktop session access to USB devices that expose an Android debugging interface.</p>
     <Command command={`echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:ff4201:*", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-uclip-android.rules`} />
     <Command command="sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb" />
     <p>Unplug and reconnect the phone after applying the rule. On Xiaomi, Redmi and POCO phones running HyperOS or MIUI, setup also grants the Android shell permission to read the clipboard.</p>
@@ -49,7 +50,7 @@ import Docs from '../../layouts/Docs.astro';
     <h2>Check the connection</h2>
     <Command command="journalctl --user -u uclip -f" />
     <p>Look for <code>android: connected via USB</code> or Wi-Fi. Copy fresh text in both directions. On Android 12 or newer, a “Shell pasted from your clipboard” notice can appear for each copy. Press <strong>Ctrl+C</strong> to leave the log viewer.</p>
-    <p>If you miss a copy, <a href="/docs/troubleshooting/#copies">check the clipboard limits</a>. To pause this phone, run <code>uclip stop --android</code>. Resume with <code>uclip start --android</code>.</p>
+    <p>If you miss a copy, <a href={docs + 'troubleshooting/#copies'}>check the clipboard limits</a>. To pause this phone, run <code>uclip stop --android</code>. Resume with <code>uclip start --android</code>.</p>
     <p>To remove access, pause Android sync, remove <code>~/.config/uclip/android.json</code> on Linux and revoke USB debugging authorizations in Developer options on the phone.</p>
   </section>
 </Docs>

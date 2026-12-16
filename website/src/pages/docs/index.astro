@@ -1,6 +1,6 @@
 ---
 import Command from '../../components/Command.astro';
-import { install, linuxGuide } from '../../content';
+import { docs, install, linuxGuide } from '../../content';
 import Docs from '../../layouts/Docs.astro';
 ---
 
@@ -16,11 +16,11 @@ import Docs from '../../layouts/Docs.astro';
       </div>
       <div class="py-3">
         <dt>Ubuntu</dt>
-        <dd>Run <code>sudo apt update</code> and <code>sudo apt install golang-go</code>. Add <code>usbmuxd</code> for iPhone. For Android, <a href="/docs/android/#permissions">grant USB access</a>.</dd>
+        <dd>Run <code>sudo apt update</code> and <code>sudo apt install golang-go</code>. Add <code>usbmuxd</code> for iPhone. For Android, <a href={docs + 'android/#permissions'}>grant USB access</a>.</dd>
       </div>
       <div class="py-3">
         <dt>Fedora</dt>
-        <dd>Run <code>sudo dnf install golang</code>. Add <code>usbmuxd</code> for iPhone. For Android, <a href="/docs/android/#permissions">grant USB access</a>.</dd>
+        <dd>Run <code>sudo dnf install golang</code>. Add <code>usbmuxd</code> for iPhone. For Android, <a href={docs + 'android/#permissions'}>grant USB access</a>.</dd>
       </div>
     </dl>
     <p>Check <code>go version</code>. On Ubuntu 24.04, the packaged Go 1.22 can download the required toolchain automatically. If <code>go env GOTOOLCHAIN</code> prints <code>local</code>, run <code>go env -w GOTOOLCHAIN=auto</code> first.</p>
@@ -33,13 +33,13 @@ import Docs from '../../layouts/Docs.astro';
     <Command command={'export PATH="$HOME/go/bin:$PATH"'} />
     <p>In Fish, use <code>fish_add_path "$HOME/go/bin"</code>. If you set <code>GOBIN</code>, use that directory instead.</p>
     <Command command="uclip version" />
-    <p>Once you see a version number, choose a setup guide below. If the shell can’t find UClip, <a href="/docs/troubleshooting/#path">check your PATH</a>.</p>
+    <p>Once you see a version number, choose a setup guide below. If the shell can’t find UClip, <a href={docs + 'troubleshooting/#path'}>check your PATH</a>.</p>
   </section>
 
   <section id="setup">
     <h2>Choose what to sync</h2>
-    <p>Pair an <a href="/docs/iphone/">iPhone</a> or an <a href="/docs/android/">Android phone</a> with Linux. To share text between both phones, complete each guide in turn on the same Linux computer. Keep it running while you copy and paste.</p>
-    <p>For <a href="/docs/desktops/">Linux and macOS desktops</a>, use Tailscale or an encrypted relay. Phone pairing already starts the desktop service on Linux.</p>
+    <p>Pair an <a href={docs + 'iphone/'}>iPhone</a> or an <a href={docs + 'android/'}>Android phone</a> with Linux. To share text between both phones, complete each guide in turn on the same Linux computer. Keep it running while you copy and paste.</p>
+    <p>For <a href={docs + 'desktops/'}>Linux and macOS desktops</a>, use Tailscale or an encrypted relay. Phone pairing already starts the desktop service on Linux.</p>
   </section>
 
   <section id="source">

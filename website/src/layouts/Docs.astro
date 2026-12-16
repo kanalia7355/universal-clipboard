@@ -1,4 +1,5 @@
 ---
+import { docs } from '../content';
 import Page from './Page.astro';
 
 interface Props {
@@ -8,12 +9,12 @@ interface Props {
 
 const { title, description } = Astro.props;
 const guides = [
-  ['Install', '/docs/'],
-  ['iPhone', '/docs/iphone/'],
-  ['Android', '/docs/android/'],
-  ['Desktops', '/docs/desktops/'],
-  ['CLI', '/docs/cli/'],
-  ['Troubleshooting', '/docs/troubleshooting/'],
+  ['Install', docs],
+  ['iPhone', docs + 'iphone/'],
+  ['Android', docs + 'android/'],
+  ['Desktops', docs + 'desktops/'],
+  ['CLI', docs + 'cli/'],
+  ['Troubleshooting', docs + 'troubleshooting/'],
 ];
 const path = Astro.url.pathname.replace(/\/?$/, '/');
 ---

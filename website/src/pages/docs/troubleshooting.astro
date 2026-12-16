@@ -1,6 +1,6 @@
 ---
 import Command from '../../components/Command.astro';
-import { linuxGuide } from '../../content';
+import { docs, linuxGuide } from '../../content';
 import Docs from '../../layouts/Docs.astro';
 ---
 
@@ -9,7 +9,7 @@ import Docs from '../../layouts/Docs.astro';
     <h2>Check the service and clipboard</h2>
     <Command command="uclip status" />
     <Command command="uclip doctor" />
-    <p>If the service is stopped, run <code>uclip start</code>. If you haven’t paired a device yet, <a href="/docs/#setup">choose a setup guide</a>. A Tailscale warning alone won’t prevent local phone sync.</p>
+    <p>If the service is stopped, run <code>uclip start</code>. If you haven’t paired a device yet, <a href={docs + '#setup'}>choose a setup guide</a>. A Tailscale warning alone won’t prevent local phone sync.</p>
     <p>On Linux, check the last 20 log entries for the connection or display error.</p>
     <Command command="journalctl --user -u uclip -n 20" />
   </section>
@@ -36,8 +36,8 @@ import Docs from '../../layouts/Docs.astro';
 
   <section id="android">
     <h2>Android won’t reconnect</h2>
-    <p>Unlock the phone, confirm USB debugging is enabled and check <a href="/docs/android/#permissions">USB permissions</a>. If you paired through an existing adb server, start it before UClip.</p>
-    <p>After a phone reboot, Wi-Fi set up with <code>--wifi</code> needs USB again. Run <code>uclip stop</code>, reconnect the cable and <a href="/docs/android/#wifi">repeat wireless setup</a>.</p>
+    <p>Unlock the phone, confirm USB debugging is enabled and check <a href={docs + 'android/#permissions'}>USB permissions</a>. If you paired through an existing adb server, start it before UClip.</p>
+    <p>After a phone reboot, Wi-Fi set up with <code>--wifi</code> needs USB again. Run <code>uclip stop</code>, reconnect the cable and <a href={docs + 'android/#wifi'}>repeat wireless setup</a>.</p>
   </section>
 
   <section id="copies">

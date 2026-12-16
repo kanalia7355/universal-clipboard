@@ -1,6 +1,6 @@
 ---
 import Command from '../../components/Command.astro';
-import { commonCommands } from '../../content';
+import { commonCommands, docs } from '../../content';
 import Docs from '../../layouts/Docs.astro';
 
 const groups = [
@@ -58,8 +58,8 @@ const groups = [
   <section id="setup">
     <h2>Setup options</h2>
     <Command command="uclip setup --help" />
-    <p>On Linux, use one phone flag per setup command. Add <code>--wifi</code> for wireless access or <code>--reuse</code> to use an existing pairing. Read the <a href="/docs/iphone/">iPhone</a> or <a href="/docs/android/#wifi">Android</a> guide before enabling Wi-Fi.</p>
-    <p>For a dedicated <a href="/docs/desktops/#relay">relay server</a>, run <code>uclip setup --relay :8377</code> separately.</p>
+    <p>On Linux, use one phone flag per setup command. Add <code>--wifi</code> for wireless access or <code>--reuse</code> to use an existing pairing. Read the <a href={docs + 'iphone/'}>iPhone</a> or <a href={docs + 'android/#wifi'}>Android</a> guide before enabling Wi-Fi.</p>
+    <p>For a dedicated <a href={docs + 'desktops/#relay'}>relay server</a>, run <code>uclip setup --relay :8377</code> separately.</p>
   </section>
   <section id="foreground">
     <h2>Switch to foreground sync</h2>
@@ -69,6 +69,6 @@ const groups = [
     <h2>Upgrade in place</h2>
     <Command command="uclip upgrade" />
     <p>UClip uses Go to install the latest stable release. It keeps your settings and phone pairings, restarts active managed services and leaves stopped services stopped. Restart any foreground sync yourself.</p>
-    <p>Versions before v0.3.0 need the <a href="/docs/#install">Go install command</a> first. If an older Linux updater still asks for setup, <a href="/docs/troubleshooting/#login">check session startup</a>.</p>
+    <p>Versions before v0.3.0 need the <a href={docs + '#install'}>Go install command</a> first. If an older Linux updater still asks for setup, <a href={docs + 'troubleshooting/#login'}>check session startup</a>.</p>
   </section>
 </Docs>
