@@ -152,7 +152,8 @@ On Linux, follow live logs with `journalctl --user -u uclip -f` and check servic
 
 ## Development
 
-- `make build` compiles `dist/uclip`.
+- `make build` compiles `dist/uclip`, or `dist/uclip.exe` on Windows.
+- `make build-all` cross-compiles Linux, macOS, and Windows binaries for amd64 and arm64 into `dist/`, such as `dist/uclip-windows-arm64.exe`. Releases do not include these binaries. `go install` and `uclip upgrade` build UClip from source.
 - `make test` runs the Go test suite with race detection. Run `make test-iphone` or `make test-android` to test one phone bridge with simulated devices.
 - `make android-server` rebuilds `internal/android/uclip-server.dex`. This target requires JDK 17, Android SDK platform 36, and build-tools 36.0.0.
 

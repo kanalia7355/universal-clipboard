@@ -2,17 +2,19 @@
 
 BUILD_FLAGS := -trimpath -ldflags="-s -w"
 DIST := dist
+EXE := $(shell go env GOEXE)
 BINDIR ?= $(HOME)/.local/bin
 
 build:
-	go build $(BUILD_FLAGS) -o "$(DIST)/uclip" ./cmd/uclip
+	go build $(BUILD_FLAGS) -o "$(DIST)/uclip$(EXE)" ./cmd/uclip
 
 build-all:
 	@mkdir -p "$(DIST)"
-	@set -e; for os in linux darwin; do \
+	@set -e; for os in linux darwin windows; do \
+		ext=; [ $$os != windows ] || ext=.exe; \
 		for arch in amd64 arm64; do \
 			GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build $(BUILD_FLAGS) \
-				-o "$(DIST)/uclip-$$os-$$arch" ./cmd/uclip; \
+				-o "$(DIST)/uclip-$$os-$$arch$$ext" ./cmd/uclip; \
 		done; \
 	done
 
