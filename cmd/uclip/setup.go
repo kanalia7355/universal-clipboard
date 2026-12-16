@@ -31,27 +31,21 @@ func setupComplete(message string, commands ...string) {
 
 var errNoService = errors.New("no UClip background service installed")
 
-const androidSync = runtime.GOOS == "linux"
-
 func phoneFlags(iphoneUsage, androidUsage string) []cli.Flag {
 	if runtime.GOOS == "darwin" {
 		return nil
 	}
-	flags := []cli.Flag{&cli.BoolFlag{Name: "iphone", Usage: iphoneUsage}}
-	if androidSync {
-		flags = append(flags, &cli.BoolFlag{Name: "android", Usage: androidUsage})
+	return []cli.Flag{
+		&cli.BoolFlag{Name: "iphone", Usage: iphoneUsage},
+		&cli.BoolFlag{Name: "android", Usage: androidUsage},
 	}
-	return flags
 }
 
 func runService(_ context.Context, c *cli.Command) error {
 	action := c.Name
 	if c.NArg() != 0 {
-		switch {
-		case runtime.GOOS == "darwin":
+		if runtime.GOOS == "darwin" {
 			return fmt.Errorf("usage: uclip %s", action)
-		case !androidSync:
-			return fmt.Errorf("usage: uclip %s [--iphone]", action)
 		}
 		return fmt.Errorf("usage: uclip %s [--iphone] [--android]", action)
 	}

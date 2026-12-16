@@ -9,7 +9,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -42,7 +41,7 @@ func devices(ctx context.Context) ([]device, *sharedServer, error) {
 	if err == nil {
 		return list, &s, nil
 	}
-	if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist) {
+	if !errors.Is(err, errRefused) && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, fmt.Errorf("query adb server: %w", err)
 	}
 	return usbDevices("/sys/bus/usb/devices"), nil, nil

@@ -189,6 +189,8 @@ func checkService() error {
 
 func useServiceEnv() (func() error, error) { return checkService, nil }
 
+func lockService() (func(), error) { return func() {}, nil }
+
 func restartService(start bool) error {
 	action := "try-restart"
 	if start {

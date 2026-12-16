@@ -5,10 +5,15 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,6 +81,86 @@ func TestPausingIPhoneSyncUsesTheLogonTaskConfig(t *testing.T) {
 	cfg, err := config.Load(path)
 	if err != nil || cfg.IPhoneEnabled {
 		t.Fatalf("the logon task config still has iPhone sync on: %v", err)
+	}
+}
+
+func TestHelperPausesAndroidSync(t *testing.T) {
+	event := os.Getenv("UCLIP_TEST_PHONE_CONTROL_EVENT")
+	if event == "" {
+		t.Skip("runs as the concurrent uclip stop --android of the phone control tests")
+	}
+	stopEvent = windows.StringToUTF16Ptr(event)
+	if err := setPhoneSync("stop", false, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConcurrentPhonePausesKeepBothSettings(t *testing.T) {
+	useTestService(t)
+	helper, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checks atomic.Int32
+	firstCheck, secondCheck := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch checks.Add(1) {
+		case 1:
+			close(firstCheck)
+			select {
+			case <-secondCheck:
+			case <-r.Context().Done():
+			}
+		case 2:
+			close(secondCheck)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	service := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", service)
+	path := config.DefaultPath()
+	for path, data := range map[string]string{
+		path:                 fmt.Sprintf(`{"port": %d, "iphone_enabled": true, "android_enabled": true}`, server.Listener.Addr().(*net.TCPAddr).Port),
+		pairingPath():        "saved\n",
+		iphoneSettingsPath(): `{"wifi":false}`,
+		androidPairingPath(): `{"serial":"R5CT0000000"}`,
+	} {
+		if err := installFile(path, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := filepath.Join(t.TempDir(), "task.xml")
+	if err := os.WriteFile(task, []byte(taskXML(`C:\uclip.exe`, "S-1-5-21-1", []string{"XDG_CONFIG_HOME=" + service})), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fakeSchtasks(t, `@type "`+task+`"`+"\r\n")
+	pauser := exec.Command(helper, "-test.run=^TestHelperPausesAndroidSync$")
+	pauser.Env = append(os.Environ(), "UCLIP_TEST_PHONE_CONTROL_EVENT="+windows.UTF16PtrToString(stopEvent))
+	paused := make(chan error, 1)
+	go func() {
+		if output, err := pauser.CombinedOutput(); err != nil {
+			paused <- fmt.Errorf("%w: %s", err, output)
+		}
+		close(paused)
+	}()
+	select {
+	case <-firstCheck:
+	case err := <-paused:
+		t.Fatalf("uclip stop --android finished before checking for UClip: %v", err)
+	}
+	if err := setPhoneSync("stop", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-paused; err != nil {
+		t.Fatalf("uclip stop --android failed: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IPhoneEnabled || cfg.AndroidEnabled {
+		t.Fatalf("after pausing both phones, iPhone sync is %v and Android sync is %v", cfg.IPhoneEnabled, cfg.AndroidEnabled)
 	}
 }
 

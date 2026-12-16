@@ -490,7 +490,7 @@ func runDoctor(ctx context.Context, _ *cli.Command) error {
 	case "linux":
 		fmt.Println("[INFO] For iPhone or Android sync, check journalctl --user -u uclip -u uclip-iphone -n 20.")
 	case "windows":
-		fmt.Println(`[INFO] For iPhone sync, check Get-Content -Tail 20 "$env:LOCALAPPDATA\uclip\uclip.log".`)
+		fmt.Println(`[INFO] For iPhone or Android sync, check Get-Content -Tail 20 "$env:LOCALAPPDATA\uclip\uclip.log".`)
 	}
 
 	disc := tailscale.NewDiscoverer()

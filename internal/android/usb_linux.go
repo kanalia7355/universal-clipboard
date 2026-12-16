@@ -3,7 +3,6 @@ package android
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +13,10 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+const errTimeout = unix.ETIMEDOUT
+
+var errRefused error = unix.ECONNREFUSED
 
 // Select only the Android debugging interface, without opening any other
 // functions on the phone or detaching a kernel driver. See usbdevice_fs.h.
@@ -119,30 +122,6 @@ type bulkTransfer struct {
 	data                      *byte
 }
 
-func (c *usbConn) drain() error {
-	buf := make([]byte, maxBulk)
-	for range 32 {
-		_, err := c.bulk(c.in, buf, 25)
-		if err == unix.ETIMEDOUT {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return errors.New("Android USB endpoint did not become idle")
-}
-
-func (c *usbConn) transfer(endpoint uint32, data []byte) (int, error) {
-	// Stay within the daemon's three-second cancellation budget, but
-	// allow a multi-packet transfer longer than an idle header poll.
-	timeout := uint32(1000)
-	if len(data) > c.packetSize {
-		timeout = 2500
-	}
-	return c.bulk(endpoint, data, timeout)
-}
-
 func (c *usbConn) ioctl(endpoint uint32, data []byte, timeout uint32) (int, error) {
 	// USBDEVFS_BULK = _IOWR('U',2,struct usbdevfs_bulktransfer).
 	const request = 0xc0005502 | unsafe.Sizeof(bulkTransfer{})<<16
@@ -161,48 +140,4 @@ func (c *usbConn) ioctl(endpoint uint32, data []byte, timeout uint32) (int, erro
 		return 0, errno
 	}
 	return int(n), nil
-}
-
-// Keep individual usbfs operations within 16 KiB, a multiple of the
-// bulk endpoint packet size. The ADB frame can span several operations.
-const maxBulk = 16 << 10
-
-func (c *usbConn) Read(b []byte) (int, error) {
-	b = b[:min(len(b), maxBulk)]
-	for {
-		select {
-		case <-c.done:
-			return 0, io.ErrClosedPipe
-		default:
-		}
-		n, err := c.transfer(c.in, b)
-		// A timeout after multiple packets may have consumed part of
-		// the payload. Reconnect instead of retrying a misaligned read.
-		if err == unix.ETIMEDOUT && len(b) <= c.packetSize || err == nil && n == 0 {
-			continue
-		}
-		return n, err
-	}
-}
-
-func (c *usbConn) Write(b []byte) (int, error) {
-	total := 0
-	for len(b) > 0 {
-		chunk := b[:min(len(b), maxBulk)]
-		n, err := c.transfer(c.out, chunk)
-		total += n
-		if err != nil {
-			return total, err
-		}
-		if n != len(chunk) {
-			return total, io.ErrShortWrite
-		}
-		b = b[n:]
-	}
-	// A zero-length packet ends the complete transfer, never an inner chunk.
-	if total > 0 && total%c.packetSize == 0 {
-		_, err := c.transfer(c.out, nil)
-		return total, err
-	}
-	return total, nil
 }

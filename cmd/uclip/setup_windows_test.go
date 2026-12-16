@@ -75,13 +75,22 @@ func TestLogonTaskKeepsSetupEnvironment(t *testing.T) {
 	shell := t.TempDir()
 	t.Chdir(shell)
 	want := map[string]string{
-		"XDG_CONFIG_HOME": `R&D cfg %USERPROFILE%`,
-		"TS_SOCKET":       `\\.\pipe\tailscale "test"\`,
+		"XDG_CONFIG_HOME":            `R&D cfg %USERPROFILE%`,
+		"TS_SOCKET":                  `\\.\pipe\tailscale "test"\`,
+		"ADB_SERVER_SOCKET":          "tcp:localhost:5038",
+		"ANDROID_ADB_SERVER_ADDRESS": "192.0.2.8",
+		"ANDROID_ADB_SERVER_PORT":    "15041",
 	}
 	for key, value := range want {
 		t.Setenv(key, value)
 	}
-	env, err := setupEnv()
+	if env, err := setupEnv(nil, false); err != nil || len(env) != 2 {
+		t.Fatalf("setup without Android keeps %q (%v)", env, err)
+	}
+	if err := installFile(androidPairingPath(), []byte(`{"serial":"R5CT0000000"}`)); err != nil {
+		t.Fatal(err)
+	}
+	env, err := setupEnv(nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +137,109 @@ func TestLogonTaskKeepsSetupEnvironment(t *testing.T) {
 	}
 }
 
+func TestSetupKeepsTheAdbServerOfTheSameProfile(t *testing.T) {
+	adbKeys := []string{"ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT"}
+	useShell := func(env ...string) {
+		for _, key := range adbKeys {
+			t.Setenv(key, "")
+			os.Unsetenv(key)
+		}
+		for _, entry := range env {
+			key, value, _ := strings.Cut(entry, "=")
+			t.Setenv(key, value)
+		}
+	}
+	usePairedProfile := func() {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		if err := installFile(androidPairingPath(), []byte(`{"serial":"R5CT0000000"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setup := func(previousTask string, pairedAndroid bool) (string, []string) {
+		t.Helper()
+		env, err := setupEnv(func() ([]byte, error) { return []byte(previousTask), nil }, pairedAndroid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		adbServer := slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return !slices.Contains(adbKeys, key)
+		})
+		return taskXML(`C:\uclip.exe`, "S-1-5-21-1", env), adbServer
+	}
+	restored := func(task string) []string {
+		t.Helper()
+		useShell("ADB_SERVER_SOCKET=tcp:localhost:5038", "ANDROID_ADB_SERVER_ADDRESS=192.0.2.9")
+		if err := useTaskEnv([]byte(task)); err != nil {
+			t.Fatal(err)
+		}
+		var env []string
+		for _, key := range adbKeys {
+			if value, ok := os.LookupEnv(key); ok {
+				env = append(env, key+"="+value)
+			}
+		}
+		return env
+	}
+	custom := []string{"ANDROID_ADB_SERVER_ADDRESS=192.0.2.8", "ANDROID_ADB_SERVER_PORT=15041"}
+
+	usePairedProfile()
+	useShell(custom...)
+	task, _ := setup("", false)
+	useShell()
+	for range 2 {
+		var adbServer []string
+		if task, adbServer = setup(task, false); !slices.Equal(adbServer, custom) {
+			t.Fatalf("setup from a shell without adb settings uses %q, want %q", adbServer, custom)
+		}
+	}
+	useShell("ANDROID_ADB_SERVER_PORT=5040")
+	shellPort, adbServer := setup(task, false)
+	if !slices.Equal(adbServer, []string{"ANDROID_ADB_SERVER_PORT=5040"}) {
+		t.Fatalf("setup with a shell adb port uses %q", adbServer)
+	}
+	if env := restored(shellPort); !slices.Equal(env, adbServer) {
+		t.Fatalf("the service uses adb server %q, want %q", env, adbServer)
+	}
+	useShell()
+	defaultServer, adbServer := setup(task, true)
+	if len(adbServer) != 0 {
+		t.Fatalf("pairing Android again uses %q, want the default adb server", adbServer)
+	}
+	if env := restored(defaultServer); len(env) != 0 {
+		t.Fatalf("the service uses adb server %q, want the default adb server", env)
+	}
+	usePairedProfile()
+	if _, adbServer := setup(task, false); len(adbServer) != 0 {
+		t.Fatalf("setup for another profile uses %q from the previous task", adbServer)
+	}
+}
+
+func TestSetupStopsWhenItCannotReadTheAdbServerOfTheTask(t *testing.T) {
+	useTestService(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for _, key := range append([]string{"TS_SOCKET"}, androidEnvKeys...) {
+		t.Setenv(key, "")
+	}
+	if err := installFile(androidPairingPath(), []byte(`{"serial":"R5CT0000000"}`)); err != nil {
+		t.Fatal(err)
+	}
+	listing := func(name string) string {
+		return `@if "%2"=="/FO" (echo "\` + name + `","N/A","Ready"& exit /b 0)` + "\r\n"
+	}
+	fakeSchtasks(t, listing(taskName())+"@echo ERROR: Access is denied.>&2\r\n@exit /b 1\r\n")
+	if env, err := setupEnv(setupTask, false); err == nil || !strings.Contains(err.Error(), "Access is denied") {
+		t.Fatalf("setup dropped the adb server of a task it could not read and kept %q (%v)", env, err)
+	}
+	if env, err := setupEnv(setupTask, true); err != nil || len(env) != 1 {
+		t.Fatalf("pairing Android again keeps %q (%v)", env, err)
+	}
+	fakeSchtasks(t, listing(taskName()+"-other")+"@exit /b 1\r\n")
+	if env, err := setupEnv(setupTask, false); err != nil || len(env) != 1 {
+		t.Fatalf("setup without a task keeps %q (%v)", env, err)
+	}
+}
+
 func TestStartReadsTheConfigOfTheLogonTask(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "service config")
 	task := taskXML(`C:\uclip.exe`, "S-1-5-21-1", []string{"XDG_CONFIG_HOME=" + dir})
@@ -145,7 +257,7 @@ func TestStartKeepsTheDefaultProfileOfTheLogonTask(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	os.Unsetenv("XDG_CONFIG_HOME")
-	env, err := setupEnv()
+	env, err := setupEnv(nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

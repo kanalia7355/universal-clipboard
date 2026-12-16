@@ -55,7 +55,7 @@ func checkDisplayMigration()           {}
 func migrateOnServiceStart() bool      { return false }
 
 func setPhoneSync(string, bool, bool) error {
-	return errors.New("--iphone and --android control phone sync, which macOS does not run")
+	return errors.New("--iphone and --android control phone sync, which runs on Linux and Windows")
 }
 
 func runSetup(_ context.Context, c *cli.Command) error {

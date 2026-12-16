@@ -6,7 +6,7 @@ UClip syncs your system clipboard across Linux, iPhone, Android, macOS, and Wind
 
 Other phone clipboard tools require a companion app or a custom keyboard. UClip does not install an app on iOS or Android. On iPhone, UClip connects to Apple's pasteboard service over `usbmuxd` and a local tunnel. On Android, UClip implements the Android debugging protocol and runs a temporary clipboard helper while the phone is connected. You copy and paste with the native system clipboard over USB or local Wi-Fi. Phone sync needs no cloud account, Mac, or Tailscale.
 
-- Pair both an iPhone and an Android phone to Linux to sync copied text between the two phones. Windows syncs with an iPhone.
+- Pair both an iPhone and an Android phone to Linux or Windows to sync copied text between the two phones.
 - Sync Linux, macOS, and Windows desktops over Tailscale or a self-hosted encrypted relay.
 - On Linux, one `uclip` background service syncs the Wayland or X11 clipboard, including XWayland, and runs both phone bridges.
 
@@ -21,6 +21,7 @@ UClip requires Go 1.26 or newer. Install the prerequisites for your platform fir
 | macOS | Xcode Command Line Tools. |
 | Windows | Windows 10 version 1809 or newer. Install Go with `winget install GoLang.Go`. |
 | Windows and iPhone | The Apple Devices app from the Microsoft Store, which provides `usbmuxd`. |
+| Windows and Android | Android 10 or newer. Windows loads its WinUSB driver for most phones. If setup finds no phone, install the Google USB Driver or your phone maker's driver. |
 
 Using Ubuntu or Fedora? See the [Ubuntu and Fedora guide](docs/ubuntu-fedora.md) for `apt`/`dnf` prerequisites, Go toolchain setup, Android udev rules, GNOME/Wayland notes, and firewall configuration.
 
@@ -72,7 +73,7 @@ Omit `--wifi` for USB only. First-time pairing requires a USB data cable.
 
 Follow the log with `journalctl --user -u uclip -f` on Linux or `Get-Content -Wait $env:LOCALAPPDATA\uclip\uclip.log` on Windows, and wait for `Ready for native text copy and paste`. To disable wireless access, reconnect the phone by USB and run `uclip iphone disable-wifi`.
 
-### Android and Linux
+### Android with Linux or Windows
 
 Only enable USB debugging on a computer you trust. UClip implements the Android debugging protocol, so you do not need to install `adb`.
 
@@ -86,11 +87,11 @@ Omit `--wifi` for USB only. Use `--wifi` only on trusted networks, because it en
 2. Connect the phone by USB data cable and unlock it. Tap **Allow**, and check **Always allow from this computer**.
 3. Wait for setup to exit, then unplug the phone for Wi-Fi sync. Keep both devices on the same network.
 
-Follow the log with `journalctl --user -u uclip -f` and wait for `android: connected via USB` or Wi-Fi.
+Follow the log with `journalctl --user -u uclip -f` on Linux or `Get-Content -Wait $env:LOCALAPPDATA\uclip\uclip.log` on Windows, and wait for `android: connected via USB` or Wi-Fi.
 
 - **Sharing an adb server.** To use UClip alongside Android Studio, scrcpy, or Wireless debugging on Android 11 or newer, run `uclip stop`. Start your `adb` server, run `adb pair` and `adb connect` for Wireless debugging, and then run `uclip start`.
 - **Android 12 clipboard notice.** On Android 12 or newer, the phone shows a "Shell pasted from your clipboard" notice on each synced copy. To hide it for all apps, open **Settings**, then **Privacy**, and turn off **Show clipboard access**.
-- **Xiaomi, Redmi, and POCO phones.** On HyperOS and MIUI, setup grants shell clipboard permission 10053 so phone copies sync to Linux.
+- **Xiaomi, Redmi, and POCO phones.** On HyperOS and MIUI, setup grants shell clipboard permission 10053 so phone copies sync to the computer.
 
 ### Linux, macOS, and Windows desktops
 

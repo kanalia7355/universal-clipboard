@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 
 	"github.com/narasaka/universal-clipboard/internal/config"
@@ -91,7 +92,7 @@ func publicKey(k *rsa.PublicKey) []byte {
 	rr.Mod(rr, k.N).FillBytes(buf[264:520])
 	slices.Reverse(buf[264:520])
 	le.PutUint32(buf[520:], uint32(k.E))
-	return []byte(base64.StdEncoding.EncodeToString(buf) + " uclip@linux\x00")
+	return []byte(base64.StdEncoding.EncodeToString(buf) + " uclip@" + runtime.GOOS + "\x00")
 }
 
 func (d *direct) authorize(p packet, pair bool) (packet, error) {

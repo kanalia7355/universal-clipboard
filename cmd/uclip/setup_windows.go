@@ -39,7 +39,11 @@ var taskName = func() string {
 	return "UClip"
 }
 
-var taskEnvKeys = []string{"XDG_CONFIG_HOME", "TS_SOCKET"}
+var (
+	desktopEnvKeys = []string{"XDG_CONFIG_HOME", "TS_SOCKET"}
+	androidEnvKeys = []string{"ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT"}
+	taskEnvKeys    = slices.Concat(desktopEnvKeys, androidEnvKeys)
+)
 
 var taskEnvToken = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
@@ -88,28 +92,78 @@ func taskArgs(bin string, env []string) string {
 	return args
 }
 
-func setupEnv() ([]string, error) {
+func setupEnv(previousTask func() ([]byte, error), pairedAndroid bool) ([]string, error) {
 	configHome, err := filepath.Abs(filepath.Dir(filepath.Dir(config.DefaultPath())))
 	if err != nil {
 		return nil, fmt.Errorf("resolve the UClip config folder: %w", err)
 	}
-	env := []string{"XDG_CONFIG_HOME=" + configHome}
-	if socket := os.Getenv("TS_SOCKET"); socket != "" {
-		env = append(env, "TS_SOCKET="+socket)
+	env := append([]string{"XDG_CONFIG_HOME=" + configHome}, shellEnv([]string{"TS_SOCKET"})...)
+	if _, err := loadAndroidPairing(); err != nil {
+		return env, nil
+	}
+	adbServer := shellEnv(androidEnvKeys)
+	if len(adbServer) == 0 && !pairedAndroid {
+		task, err := previousTask()
+		if err != nil && !errors.Is(err, errNoService) {
+			return nil, err
+		}
+		adbServer = previousAdbServer(task, configHome)
+	}
+	return append(env, adbServer...), nil
+}
+
+func shellEnv(keys []string) []string {
+	var env []string
+	for _, key := range keys {
+		if value := os.Getenv(key); value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
+}
+
+func previousAdbServer(task []byte, configHome string) []string {
+	encoded, err := taskEnvTokens(task)
+	if err != nil {
+		return nil
+	}
+	env, err := decodeTaskEnv(encoded)
+	sameProfile := func(entry string) bool { return strings.EqualFold(entry, "XDG_CONFIG_HOME="+configHome) }
+	if err != nil || !slices.ContainsFunc(env, sameProfile) {
+		return nil
+	}
+	return slices.DeleteFunc(env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return !slices.Contains(androidEnvKeys, key)
+	})
+}
+
+func decodeTaskEnv(encoded []string) ([]string, error) {
+	var env []string
+	for _, token := range encoded {
+		entry, err := base64.RawURLEncoding.DecodeString(token)
+		if err != nil {
+			return nil, fmt.Errorf("read the UClip task environment: %w", err)
+		}
+		key, _, _ := strings.Cut(string(entry), "=")
+		if !slices.Contains(taskEnvKeys, key) {
+			return nil, fmt.Errorf("the UClip task sets unsupported variable %q. Run uclip setup again", key)
+		}
+		env = append(env, string(entry))
 	}
 	return env, nil
 }
 
 func applyTaskEnv(encoded []string) error {
-	for _, token := range encoded {
-		entry, err := base64.RawURLEncoding.DecodeString(token)
-		if err != nil {
-			return fmt.Errorf("read the UClip task environment: %w", err)
-		}
-		key, value, _ := strings.Cut(string(entry), "=")
-		if !slices.Contains(taskEnvKeys, key) {
-			return fmt.Errorf("the UClip task sets unsupported variable %q. Run uclip setup again", key)
-		}
+	env, err := decodeTaskEnv(encoded)
+	if err != nil {
+		return err
+	}
+	for _, key := range androidEnvKeys {
+		os.Unsetenv(key)
+	}
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
 		if err := os.Setenv(key, value); err != nil {
 			return err
 		}
@@ -210,6 +264,14 @@ func schtasks(args ...string) ([]byte, error) {
 }
 
 func registeredTask() ([]byte, error) {
+	return readTask("Run uclip setup to repair it")
+}
+
+func setupTask() ([]byte, error) {
+	return readTask("Its adb server settings cannot be kept. Set the adb server variables and run uclip setup again, or run uclip setup --android to pair again")
+}
+
+func readTask(repair string) ([]byte, error) {
 	name := taskName()
 	task, err := queryTask(name)
 	if err == nil {
@@ -222,7 +284,7 @@ func registeredTask() ([]byte, error) {
 	if !listed {
 		return nil, errNoService
 	}
-	return nil, fmt.Errorf("read the UClip task: %w. Run uclip setup to repair it", err)
+	return nil, fmt.Errorf("read the UClip task: %w. %s", err, repair)
 }
 
 func taskListed(name string) (bool, error) {
@@ -503,9 +565,11 @@ func serviceMode(ctx context.Context, c *cli.Command) (context.Context, error) {
 }
 
 func runSetup(ctx context.Context, c *cli.Command) error {
-	useIPhone, wifi, reuse := c.Bool("iphone"), c.Bool("wifi"), c.Bool("reuse")
-	if c.NArg() != 0 || (!useIPhone && (wifi || reuse)) {
-		return fmt.Errorf("usage: uclip setup [--iphone] [--wifi] [--reuse]")
+	useIPhone, useAndroid := c.Bool("iphone"), c.Bool("android")
+	wifi, reuse := c.Bool("wifi"), c.Bool("reuse")
+	hasPhone := useIPhone || useAndroid
+	if c.NArg() != 0 || (useIPhone && useAndroid) || (!hasPhone && (wifi || reuse)) {
+		return fmt.Errorf("usage: uclip setup [--iphone | --android] [--wifi] [--reuse]")
 	}
 	bin, err := os.Executable()
 	if err != nil {
@@ -516,10 +580,6 @@ func runSetup(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 	backend.Close()
-	env, err := setupEnv()
-	if err != nil {
-		return err
-	}
 	cfg, err := loadServiceConfig()
 	if err != nil {
 		return err
@@ -536,6 +596,15 @@ func runSetup(ctx context.Context, c *cli.Command) error {
 		if err := setupIPhone(ctx, wifi, reuse); err != nil {
 			return err
 		}
+	}
+	if useAndroid {
+		if err := setupAndroid(ctx, wifi, reuse); err != nil {
+			return err
+		}
+	}
+	env, err := setupEnv(setupTask, useAndroid && !reuse)
+	if err != nil {
+		return err
 	}
 	account, err := user.Current()
 	if err != nil {
@@ -555,11 +624,11 @@ func runSetup(ctx context.Context, c *cli.Command) error {
 	}
 	warnSharedPairing()
 	logs := `Logs    Get-Content -Wait "` + logPath() + `"`
-	if !useIPhone {
+	if !hasPhone {
 		setupComplete("Desktop sync starts automatically at login.", "Status  "+statusCommand(cfg.Port), logs)
 		return nil
 	}
-	return phoneSetupComplete(cfg, true, false, wifi, reuse, logs)
+	return phoneSetupComplete(cfg, useIPhone, useAndroid, wifi, reuse, logs)
 }
 
 func replaceService(ctx context.Context, cfg *config.Config, task string) error {
