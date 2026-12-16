@@ -6,7 +6,7 @@ UClip syncs your system clipboard across Linux, iPhone, Android, macOS, and Wind
 
 Other phone clipboard tools require a companion app or a custom keyboard. UClip does not install an app on iOS or Android. On iPhone, UClip connects to Apple's pasteboard service over `usbmuxd` and a local tunnel. On Android, UClip implements the Android debugging protocol and runs a temporary clipboard helper while the phone is connected. You copy and paste with the native system clipboard over USB or local Wi-Fi. Phone sync needs no cloud account, Mac, or Tailscale.
 
-- Pair both an iPhone and an Android phone to Linux to sync copied text between the two phones.
+- Pair both an iPhone and an Android phone to Linux to sync copied text between the two phones. Windows syncs with an iPhone.
 - Sync Linux, macOS, and Windows desktops over Tailscale or a self-hosted encrypted relay.
 - On Linux, one `uclip` background service syncs the Wayland or X11 clipboard, including XWayland, and runs both phone bridges.
 
@@ -19,7 +19,8 @@ UClip requires Go 1.26 or newer. Install the prerequisites for your platform fir
 | Linux and iPhone | `usbmuxd` and a graphical session with systemd user services. On Arch Linux or Omarchy, run `sudo pacman -S --needed go usbmuxd`. |
 | Linux and Android | USB device permissions and Android 10 or newer. On Arch Linux or Omarchy, run `sudo pacman -S --needed go android-udev`. |
 | macOS | Xcode Command Line Tools. |
-| Windows | Windows 10 version 1809 or newer. Install Go with `winget install GoLang.Go`. Windows syncs desktop text. |
+| Windows | Windows 10 version 1809 or newer. Install Go with `winget install GoLang.Go`. |
+| Windows and iPhone | The Apple Devices app from the Microsoft Store, which provides `usbmuxd`. |
 
 Using Ubuntu or Fedora? See the [Ubuntu and Fedora guide](docs/ubuntu-fedora.md) for `apt`/`dnf` prerequisites, Go toolchain setup, Android udev rules, GNOME/Wayland notes, and firewall configuration.
 
@@ -55,7 +56,7 @@ If new terminals don't find `uclip`, add the source install's `export PATH="$HOM
 
 ## Setup
 
-### iPhone and Linux
+### iPhone with Linux or Windows
 
 Only pair with a computer you trust. Pairing grants access to device services beyond the clipboard, and copied text may reach your configured UClip peers.
 
@@ -69,7 +70,7 @@ Omit `--wifi` for USB only. First-time pairing requires a USB data cable.
 2. If setup asks for Developer Mode, open **Settings**, then **Privacy and Security**, and turn on **Developer Mode**. Restart the phone, unlock it, and press **Enter** in the terminal.
 3. Wait for setup to exit, then unplug the phone for Wi-Fi sync. Keep both devices on the same network with Bonjour discovery available.
 
-Follow the log with `journalctl --user -u uclip -f` and wait for `Ready for native text copy and paste`. To disable wireless access, reconnect the phone by USB and run `uclip iphone disable-wifi`.
+Follow the log with `journalctl --user -u uclip -f` on Linux or `Get-Content -Wait $env:LOCALAPPDATA\uclip\uclip.log` on Windows, and wait for `Ready for native text copy and paste`. To disable wireless access, reconnect the phone by USB and run `uclip iphone disable-wifi`.
 
 ### Android and Linux
 

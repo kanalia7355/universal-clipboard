@@ -273,6 +273,36 @@ func stopService() (bool, error) {
 	return true, fmt.Errorf("UClip is still stopping. Check %s", logPath())
 }
 
+func checkService() error {
+	task, err := registeredTask()
+	if err != nil {
+		return err
+	}
+	return useTaskEnv(task)
+}
+
+var errRunningWithoutTask = errors.New("UClip is running without its login task, so sync is still active and phone settings were not changed. Run uclip stop, then uclip setup")
+
+func useServiceEnv() (func() error, error) {
+	serviceErr := checkService()
+	if serviceErr != nil && !errors.Is(serviceErr, errNoService) {
+		return nil, serviceErr
+	}
+	return func() error {
+		if serviceErr == nil {
+			return nil
+		}
+		running, err := serviceRunning()
+		if err != nil {
+			return err
+		}
+		if running {
+			return errRunningWithoutTask
+		}
+		return serviceErr
+	}, nil
+}
+
 func lockService() (func(), error) {
 	runtime.LockOSThread()
 	h, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(windows.UTF16PtrToString(stopEvent)+".control"))
@@ -359,6 +389,26 @@ func startService(ctx context.Context, cfg *config.Config) error {
 	return mayStillStart(errors.New("UClip did not start in time"))
 }
 
+func restartService(start bool) error {
+	cfg, err := loadServiceConfig()
+	if err != nil {
+		return err
+	}
+	unlock, err := lockService()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	stopped, err := stopService()
+	if err != nil {
+		return err
+	}
+	if !stopped && !start {
+		return nil
+	}
+	return startService(context.Background(), cfg)
+}
+
 func manageService(action string) error {
 	unlock, err := lockService()
 	if err != nil {
@@ -379,11 +429,7 @@ func manageService(action string) error {
 		}
 		return nil
 	}
-	task, err := registeredTask()
-	if err != nil {
-		return err
-	}
-	if err := useTaskEnv(task); err != nil {
+	if err := checkService(); err != nil {
 		return err
 	}
 	cfg, err := loadServiceConfig()
@@ -397,7 +443,7 @@ func manageService(action string) error {
 	return startService(ctx, cfg)
 }
 
-func setupFlags() []cli.Flag { return nil }
+func setupFlags() []cli.Flag { return phoneSetupFlags() }
 
 func addPlatformCommands(cmd *cli.Command) {
 	up := cmd.Command("up")
@@ -406,6 +452,7 @@ func addPlatformCommands(cmd *cli.Command) {
 		&cli.StringSliceFlag{Name: "task-env", Hidden: true},
 	)
 	up.Before = serviceMode
+	addPhoneCommands(cmd)
 }
 
 func openServiceLog(path string) (*os.File, error) {
@@ -455,13 +502,10 @@ func serviceMode(ctx context.Context, c *cli.Command) (context.Context, error) {
 	return ctx, nil
 }
 
-func setPhoneSync(string, bool, bool) error {
-	return errors.New("--iphone and --android control phone sync, which runs only on Linux")
-}
-
 func runSetup(ctx context.Context, c *cli.Command) error {
-	if c.NArg() != 0 {
-		return fmt.Errorf("usage: uclip setup")
+	useIPhone, wifi, reuse := c.Bool("iphone"), c.Bool("wifi"), c.Bool("reuse")
+	if c.NArg() != 0 || (!useIPhone && (wifi || reuse)) {
+		return fmt.Errorf("usage: uclip setup [--iphone] [--wifi] [--reuse]")
 	}
 	bin, err := os.Executable()
 	if err != nil {
@@ -480,8 +524,18 @@ func runSetup(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	if useIPhone && reuse {
+		if _, err := savedPhone(); err != nil {
+			return err
+		}
+	}
 	if err := checkForeground(ctx, cfg.Port); err != nil {
 		return err
+	}
+	if useIPhone {
+		if err := setupIPhone(ctx, wifi, reuse); err != nil {
+			return err
+		}
 	}
 	account, err := user.Current()
 	if err != nil {
@@ -499,9 +553,13 @@ func runSetup(ctx context.Context, c *cli.Command) error {
 	if err := replaceService(ctx, cfg, path); err != nil {
 		return err
 	}
-	setupComplete("Desktop sync starts automatically at login.",
-		"Status  "+statusCommand(cfg.Port), `Logs    Get-Content -Wait "`+logPath()+`"`)
-	return nil
+	warnSharedPairing()
+	logs := `Logs    Get-Content -Wait "` + logPath() + `"`
+	if !useIPhone {
+		setupComplete("Desktop sync starts automatically at login.", "Status  "+statusCommand(cfg.Port), logs)
+		return nil
+	}
+	return phoneSetupComplete(cfg, true, false, wifi, reuse, logs)
 }
 
 func replaceService(ctx context.Context, cfg *config.Config, task string) error {

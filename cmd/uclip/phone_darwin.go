@@ -1,5 +1,3 @@
-//go:build !linux
-
 package main
 
 import (
@@ -10,7 +8,7 @@ import (
 	"github.com/narasaka/universal-clipboard/internal/config"
 )
 
-// iPhone sync runs on Linux; macOS gets iPhone copies through Universal Clipboard.
+// macOS gets iPhone copies through Universal Clipboard.
 func startIPhone(context.Context, *config.Config, *log.Logger, *sync.WaitGroup) {}
 
 func startAndroid(context.Context, *config.Config, *log.Logger, *sync.WaitGroup) {}

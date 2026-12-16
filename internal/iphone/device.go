@@ -14,8 +14,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/danielpaulus/go-ios/ios"
@@ -31,6 +33,15 @@ func init() {
 	// Device logs can include identifiers and payloads. Only log our own events.
 	ios.SetLogger(slog.New(slog.DiscardHandler))
 }
+
+func usbmuxd() string {
+	if runtime.GOOS == "windows" {
+		return "the Apple Devices app"
+	}
+	return "usbmuxd"
+}
+
+const wsaeconnrefused = syscall.Errno(10061)
 
 func usbPhone(devices []ios.DeviceEntry, id string) (ios.DeviceEntry, error) {
 	var found ios.DeviceEntry
@@ -77,11 +88,14 @@ func waitUSB(ctx context.Context, id string) (ios.DeviceEntry, error) {
 	animate := term.IsTerminal(int(os.Stderr.Fd())) && os.Getenv("TERM") != "dumb"
 	frames := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 	for waiting := false; ; waiting = true {
-		devices := usbDevices(ctx) // Plugging in the first phone can start usbmuxd.
+		list, muxErr := muxRequest(ctx, (*ios.UsbMuxConnection).ListDevices) // Plugging in the first phone can start usbmuxd.
 		if ctx.Err() != nil {
 			return ios.DeviceEntry{}, ctx.Err()
 		}
-		d, err := usbPhone(devices, "")
+		if runtime.GOOS == "windows" && errors.Is(muxErr, wsaeconnrefused) {
+			return ios.DeviceEntry{}, errors.New("Apple's USB service is not running. Install the Apple Devices app from the Microsoft Store, or restart Apple Mobile Device Service, then try again")
+		}
+		d, err := usbPhone(list.DeviceList, "")
 		if err != nil {
 			return d, err
 		}
@@ -111,7 +125,11 @@ func waitUSB(ctx context.Context, id string) (ios.DeviceEntry, error) {
 			select {
 			case <-ctx.Done():
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					return d, errors.New("no iPhone detected. Check the USB data cable and usbmuxd, then rerun setup")
+					hint := "no iPhone detected. Check the USB data cable and " + usbmuxd() + ", then try again"
+					if muxErr != nil {
+						return d, fmt.Errorf("%s: %w", hint, muxErr)
+					}
+					return d, errors.New(hint)
 				}
 				return d, ctx.Err()
 			case <-time.After(100 * time.Millisecond):

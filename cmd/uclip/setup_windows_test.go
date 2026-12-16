@@ -572,6 +572,10 @@ func TestStopDuringAnUpgradeKeepsUClipStopped(t *testing.T) {
 	stopDuringRestart(t, func() error { return restartUpgradedServices(`C:\uclip.exe`) })
 }
 
+func TestStopWhilePausingPhoneSyncKeepsUClipStopped(t *testing.T) {
+	stopDuringRestart(t, func() error { return restartService(false) })
+}
+
 func TestStartRecognizesTheTaskInAnotherSession(t *testing.T) {
 	useTestService(t)
 	runs := filepath.Join(t.TempDir(), "runs")

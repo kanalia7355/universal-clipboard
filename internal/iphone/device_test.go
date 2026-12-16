@@ -255,3 +255,14 @@ func TestStalledMuxFallsBackToSavedPair(t *testing.T) {
 		t.Fatal("ReadPair did not respect context")
 	}
 }
+
+func TestWaitTimeoutNamesMuxError(t *testing.T) {
+	t.Setenv("USBMUXD_SOCKET_ADDRESS", "tcp://127.0.0.1:not-a-port")
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, err := waitUSB(ctx, "")
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "dial" {
+		t.Fatalf("got %v, want the usbmuxd dial error", err)
+	}
+}

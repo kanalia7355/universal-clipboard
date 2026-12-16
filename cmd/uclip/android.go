@@ -1,3 +1,5 @@
+//go:build !darwin
+
 package main
 
 import (
@@ -42,6 +44,9 @@ func saveAndroidPairing(p android.Pairing) error {
 }
 
 func androidPairingHint() string {
+	if !androidSync {
+		return ""
+	}
 	p, err := loadAndroidPairing()
 	if err != nil || android.HasDirectKey() {
 		return ""
@@ -64,7 +69,7 @@ var runAndroidBridge = android.Run
 // startAndroid runs Android sync inside the daemon when a phone is paired,
 // retrying whenever the bridge stops, like startIPhone.
 func startAndroid(ctx context.Context, cfg *config.Config, logger *log.Logger, wg *sync.WaitGroup) {
-	if !cfg.AndroidEnabled {
+	if !androidSync || !cfg.AndroidEnabled {
 		return
 	}
 	pairing, err := loadAndroidPairing()
